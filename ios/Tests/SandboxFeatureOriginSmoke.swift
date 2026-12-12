@@ -5,7 +5,7 @@ import OuchiCore
     static let epoch = UUID(uuidString: "11111111-1111-4111-8111-111111111111")!
     static let product = UUID(uuidString: "22222222-2222-4222-8222-222222222222")!
     static let attachment = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
-    static let host = "ouchi-maintenance-7gmdv28id-gfgz4m9pkm-8942.vercel.app"
+    static let host = "ouchi-maintenance-goqc5ev76-gfgz4m9pkm-8942.vercel.app"
     static func rejects(_ expected: CloudError, _ action: @Sendable () async throws -> Void) async {
         do { try await action(); fatalError("Unexpected feature acknowledgement") }
         catch { precondition(error as? CloudError == expected, "Unexpected feature failure: \(error)") }

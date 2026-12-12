@@ -42,7 +42,7 @@ import OuchiCore
         for bad in ["number","extra","host","failure"] {
             do { _ = try await api(value, enrolled: true, bad: bad).load(account: account, token: token()); fatalError("Invalid receipt accepted") } catch { }
         }
-        let reviewURL = URL(string: "https://ouchi-maintenance-7gmdv28id-gfgz4m9pkm-8942.vercel.app/api/account/enrollment")!
+        let reviewURL = URL(string: "https://ouchi-maintenance-goqc5ev76-gfgz4m9pkm-8942.vercel.app/api/account/enrollment")!
         let review = AccountEnrollmentAPI(server: .sandboxReview, environment: .sandbox, isolatedDevelopment: true) { request in
             precondition(request.url == reviewURL && request.value(forHTTPHeaderField: "Authorization") != nil)
             precondition(request.cachePolicy == .reloadIgnoringLocalCacheData)
