@@ -23,7 +23,7 @@ private actor TransportCount {
         for mode in 0...3 {
             let server: BillingServer = mode == 3 ? .production : .sandboxReview
             let environment: BillingEnvironment = mode == 1 ? .production : .sandbox
-            let host = mode == 3 ? "ouchi-maintenance.vercel.app" : "ouchi-maintenance-7gmdv28id-gfgz4m9pkm-8942.vercel.app"
+            let host = mode == 3 ? "ouchi-maintenance.vercel.app" : "ouchi-maintenance-goqc5ev76-gfgz4m9pkm-8942.vercel.app"
             let expected: CloudError = mode == 1 ? .invalidInput : mode == 2 ? .malformedResponse : .rejected(503)
             let count = TransportCount()
             let transport: HouseholdAPI.Transport = { request in

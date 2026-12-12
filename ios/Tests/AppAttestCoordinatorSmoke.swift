@@ -127,7 +127,7 @@ actor CoordinatorSyntheticHTTP {
     }
     static func main()async throws {
         for server: BillingServer in [.production, .sandboxReview] {
-        let expectedHost = server == .sandboxReview ? "ouchi-maintenance-7gmdv28id-gfgz4m9pkm-8942.vercel.app" : "ouchi-maintenance.vercel.app"
+        let expectedHost = server == .sandboxReview ? "ouchi-maintenance-goqc5ev76-gfgz4m9pkm-8942.vercel.app" : "ouchi-maintenance.vercel.app"
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("ouchi-coordinator-synthetic-"+UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let keychain=CoordinatorSyntheticKeychain(),device=CoordinatorSyntheticDevice(),captured=try context()

@@ -24,9 +24,9 @@ public enum BillingServer: Sendable {
         case .production: return "https://ouchi-maintenance.vercel.app"
         case .sandboxReview:
             guard environment == .sandbox else { return nil }
-            // Verified Ouchi project / feat/native-household-core / c59251a0.
+            // Verified Ouchi project / feat/native-household-core / 2c628d92.
             // Updating this immutable deployment requires a reviewed source change.
-            return "https://ouchi-maintenance-7gmdv28id-gfgz4m9pkm-8942.vercel.app"
+            return "https://ouchi-maintenance-goqc5ev76-gfgz4m9pkm-8942.vercel.app"
         }
     }
 }
