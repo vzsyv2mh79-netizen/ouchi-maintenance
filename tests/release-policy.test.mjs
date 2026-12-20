@@ -61,3 +61,8 @@ test('attachment notices explain shared capacity and reconciliation before a use
   for(const phrase of ['サービス全体の空き容量','確認が終わっていない','元のファイル','閲覧・書き出し']) assert.ok(terms.includes(phrase));
   for(const phrase of ['保存先の識別子','ハッシュ値','再確認','閲覧と書き出し']) assert.ok(privacy.includes(phrase));
 });
+
+test('privacy distinguishes local matches, online lookups, previous builds and optional external search',()=>{
+  const text=policy.privacy.sections.find(([title])=>title==='品番検索と公式サイト').join('');
+  for(const phrase of ['端末内の一覧','オンライン検索','旧版','公式PDF','利用条件への同意','リンクを開いた場合','Googleに送られます']) assert.ok(text.includes(phrase));
+});
