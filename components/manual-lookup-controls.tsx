@@ -1,6 +1,7 @@
 "use client";
 import {useState} from 'react';
 import {normalizeModel,type ProductCandidate} from '@/lib/product-lookup';
+import {manualRequest} from '@/lib/lookup-request';
 import {panasonicSupportUrl} from '@/lib/official-lookup';
 export function ManualLookupControls({model,initialUrl='',onSelect}:{model:string;initialUrl?:string;onSelect:(candidate:ProductCandidate)=>void}) {
  const [url,setUrl]=useState(initialUrl),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[consent,setConsent]=useState(false);
@@ -11,7 +12,10 @@ export function ManualLookupControls({model,initialUrl='',onSelect}:{model:strin
   event.preventDefault();if(busy||(requiresConsent&&!consent))return;setBusy(true);setMessage('');setCandidate(null);
   const selectedModel=normalizeModel(model);
   try{
-   const response=await fetch('/api/manual-suggestions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:selectedModel,url,manualConsentConfirmed:consent})});
+   let request: Promise<Response>;
+   try { request=manualRequest(selectedModel,url,consent); }
+   catch { setMessage('品番とメーカー公式PDFのURL、利用条件への同意を確認してください。');return; }
+   const response=await request;
    const result=await response.json();if(!response.ok){setMessage(result.error??'説明書を確認できませんでした。');return;}
    if(!result.suggestions.length){setMessage('品番は一致しましたが、周期を確実に読み取れる項目がありませんでした。説明書を確認して手入力してください。');return;}
    setCandidate({maker:result.maker,name:result.name,modelNumber:selectedModel,categoryId:'air-purifier',productUrl:result.maker==='Panasonic'?(panasonicSupportUrl(selectedModel)??'https://panasonic.jp/support/manual.html'):'https://jp.sharp/support/air_purifier/download.html',manualUrl:result.manualUrl,verifiedAt:new Date().toISOString().slice(0,10),suggestions:result.suggestions,lookupNote:'説明書から自動抽出した候補です。根拠ページの対象・周期・条件を確認してください。'});

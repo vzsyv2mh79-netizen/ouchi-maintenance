@@ -10,6 +10,10 @@ import OuchiCore
         let bytes = try JSONSerialization.data(withJSONObject: payload)
         let lookup = ManualLookup { request in
             precondition(request.url?.path == "/api/manual-suggestions" && request.httpMethod == "POST")
+            precondition(request.url?.query == nil && request.httpMethod == "POST")
+            precondition(!request.httpShouldHandleCookies && request.cachePolicy == .reloadIgnoringLocalCacheData)
+            precondition(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+            precondition(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
             precondition(request.value(forHTTPHeaderField: "Authorization") == nil)
             let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
             precondition(body["model"] as? String == "KI-RX75" && body["manualConsentConfirmed"] as? Bool == true)

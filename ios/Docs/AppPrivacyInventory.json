@@ -102,7 +102,7 @@
   "unresolvedDeclarations": [
     {
       "candidate": "Search History",
-      "reason": "ProductLookup sends model in a GET query. The query may be retained by hosting/access logs; actual provider plan/logging and identity linkage must be checked. Source alone cannot prove non-collection."
+      "reason": "The proposed client posts a model or manual URL in JSON without account headers. Older clients still use GET. Some manufacturer URLs contain model numbers. Check actual provider request logging, retention, and linkage, including older clients. Source alone cannot prove non-collection."
     },
     {
       "candidate": "Diagnostics / other usage data",

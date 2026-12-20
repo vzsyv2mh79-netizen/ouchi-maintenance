@@ -11,11 +11,9 @@ public struct ManualInspection: Decodable, Sendable {
 /// Explicit consent and review remain necessary; extracted text is not AI evidence.
 public struct ManualLookup: Sendable {
     private let transport: HouseholdAPI.Transport
-    public init(transport: @escaping HouseholdAPI.Transport = { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw CloudError.malformedResponse }
-        return (data, response)
-    }) { self.transport = transport }
+    public init(transport: HouseholdAPI.Transport? = nil) {
+        self.transport = transport ?? LookupTransport.send
+    }
 
     public static func supportedURL(_ input: String) -> URL? {
         guard let url = ProductLookup.officialURL(input), url.port == nil,
@@ -32,12 +30,10 @@ public struct ManualLookup: Sendable {
         let model = ProductLookup.normalize(input)
         guard consentConfirmed, model.range(of: #"^[A-Z0-9][A-Z0-9-]{1,79}$"#, options: .regularExpression) != nil,
               let manual = Self.supportedURL(inputURL) else { throw CloudError.invalidInput }
-        let endpoint = URL(string: "https://ouchi-maintenance.vercel.app/api/manual-suggestions")!
-        var request = URLRequest(url: endpoint); request.httpMethod = "POST"; request.timeoutInterval = 70
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model, "url": manual.absoluteString, "manualConsentConfirmed": true])
+        let request = try LookupTransport.request(path: "manual-suggestions", timeout: 70,
+            body: ["model": model, "url": manual.absoluteString, "manualConsentConfirmed": true])
         let (data, response) = try await transport(request)
-        guard response.url == endpoint, response.statusCode == 200, data.count <= 2_000_000 else { throw CloudError.malformedResponse }
+        guard response.url == request.url, response.statusCode == 200, data.count <= 2_000_000 else { throw CloudError.malformedResponse }
         let result = try JSONDecoder().decode(ManualInspection.self, from: data)
         guard result.manualUrl == manual.absoluteString, (1...100).contains(result.pageCount),
               result.maker == (manual.host == "jp.sharp" ? "SHARP" : "Panasonic"),
