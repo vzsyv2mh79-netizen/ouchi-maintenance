@@ -8,7 +8,16 @@ for (const name of ['privacy','terms']) {
   for(const ext of ['.html','.rsc']){
     const rendered=file(name+ext);
     assert.ok(!rendered.includes('下書き'));
-    for(const [,body] of source[name].sections) assert.ok(!rendered.includes(body));
+    for(const text of [source[name].lead,...source[name].sections.flatMap(section=>section.slice(1))])
+      assert.ok(!rendered.includes(text),name+ext+' includes draft content');
+  }
+}
+for(const ext of ['.html','.rsc']){
+  const app=file('index'+ext);
+  assert.ok(!app.includes('下書き'));
+  assert.ok(app.replaceAll('\\"','"').includes('"showPolicies":false'));
+  for(const name of ['terms','privacy']){
+    for(const [,body] of source[name].sections) assert.ok(!app.includes(body));
   }
 }
 for(const name of ['support','about']) assert.doesNotMatch(file(name+'.html'), /href="\/(terms|privacy)"/);

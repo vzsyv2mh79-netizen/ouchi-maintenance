@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {availability} from '../app/_policies/availability.mjs';
 import { verifyPublished } from '../scripts/verify-public-policies.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -72,4 +73,20 @@ test('closing registration, Apple renewal and device-local proof of progress are
   const local=policy.privacy.sections.find(([title])=>title==='端末に残るもの').join('');
   for (const phrase of ['退会しても自動では解約されません','受付と削除の完了は別','保存した依頼','完了したとは限りません']) assert.ok(terms.includes(phrase),phrase);
   for (const phrase of ['依頼番号','処理の開始','ログアウト後も','完了したことを示すものではありません']) assert.ok(local.includes(phrase),phrase);
+});
+
+test('the same publication date controls the pages and account links at midnight in Japan',()=>{
+  const at=new Date('2026-12-19T15:00:00.000Z');
+  const draft={revision:'2026-12-20',effective:null};
+  const local={OUCHI_LOCAL_POLICY_PREVIEW:'1'};
+  for(const effective of [null, '', true, 'pending', '2026-02-31','2026-12-19','2026-12-21','2026-12-20 ']){
+    const candidate={...draft,effective};
+    for(const env of [{},{...local,VERCEL:'1'}])
+      assert.deepEqual(availability(candidate,env,at),{published:false,visible:false});
+  }
+  assert.deepEqual(availability(draft,local,at),{published:false,visible:true});
+  const ready={...draft,effective:'2026-12-20'};
+  assert.deepEqual(availability(ready,{},new Date(+at-1)),{published:false,visible:false});
+  assert.deepEqual(availability(ready,{VERCEL:'1'},at),{published:true,visible:true});
+  assert.equal(availability({...ready,revision:'2026-02-31'}, {},at).visible,false);
 });

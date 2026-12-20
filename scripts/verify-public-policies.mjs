@@ -1,4 +1,5 @@
 // Read-only confirmation after publication. No input URL, credentials or redirects.
+import {effectiveOnBuild} from '../app/_policies/availability.mjs';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
@@ -8,10 +9,7 @@ const normalize=s=>s.replace(/\s+/gu,' ').trim();
 const strip=s=>normalize(s.replace(/<[^>]*>/gu,' ').replace(/&amp;/gu,'&').replace(/&quot;/gu,'"').replace(/&#x27;/gu,"'"));
 export async function verifyPublished(policy,read=fetch,now=new Date()){
   const date=policy.effective;
-  const day=new Date(date+'T00:00:00.000Z');
-  const today=new Date(now.getTime()+9*3600000).toISOString().slice(0,10);
-  const valid=typeof date==='string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-    Number.isFinite(+day) && day.toISOString().slice(0,10)===date && date>=policy.revision && date<=today;
+  const valid=effectiveOnBuild(policy,now);
   const issues=valid?[]:['effective date missing, invalid, future or before revision'];
   for(const page of pages){
     try{

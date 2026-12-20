@@ -2,7 +2,20 @@
 import { useEffect, useState } from "react";
 import { getSupabase } from "@/lib/supabase";
 
-export function CloudAccount({ disabled }: { disabled: boolean }) {
+import styles from "./account-information.module.css";
+
+function AccountInformation({ showPolicies }: { showPolicies: boolean }) {
+  // Keep the form and its unsaved values in place when reading a document.
+  return <nav className={styles.links} aria-label="利用条件とお問い合わせ">
+    {showPolicies && <>
+      <a href="/privacy" target="_blank" rel="noopener noreferrer">プライバシーポリシー</a>
+      <a href="/terms" target="_blank" rel="noopener noreferrer">利用規約</a>
+    </>}
+    <a href="/support" target="_blank" rel="noopener noreferrer">使い方・問い合わせ</a>
+  </nav>;
+}
+
+export function CloudAccount({ disabled, showPolicies }: { disabled: boolean; showPolicies: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -20,7 +33,12 @@ export function CloudAccount({ disabled }: { disabled: boolean }) {
     });
     return () => subscription.unsubscribe();
   }, [client]);
-  if (!client) return <p className="field-hint">クラウド保存は準備中です。現在の記録はこの端末に保存されます。</p>;
+  const information = <AccountInformation showPolicies={showPolicies} />;
+  if (!client) return <section className="settings-group">
+    <h2>クラウド保存</h2>
+    <p className="field-hint">クラウド保存は準備中です。現在の記録はこの端末に保存されます。</p>
+    {information}
+  </section>;
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
@@ -48,7 +66,7 @@ export function CloudAccount({ disabled }: { disabled: boolean }) {
     }
     finally { setBusy(false); }
   };
-  return <section className="settings-group"><h2>クラウド保存</h2>{userEmail ? <><p>{userEmail}</p><button className="secondary-button" disabled={busy || disabled} onClick={async () => { setBusy(true); const { error } = await client.auth.signOut(); if (error) setMessage("ログアウトできませんでした。再度お試しください。"); setBusy(false); }}>ログアウト</button><button className="text-button" disabled={busy || disabled} onClick={() => setEraseOpen(!eraseOpen)}>このアプリのクラウド記録を削除</button>{eraseOpen && <div><p>所有するすべての住まい・製品・お手入れ・履歴を削除し、参加中の家族共有から退出します。あなたが所有する住まいの記録は、参加家族も使えなくなります。元に戻せません。必要な記録は先にバックアップしてください。</p><p>他のアプリでも使う可能性があるログインアカウントと、端末内の記録は残ります。</p><label><span>確認のため「削除」と入力</span><input value={eraseText} onChange={event => setEraseText(event.target.value)} autoComplete="off" /></label><button className="secondary-button" disabled={busy || disabled || eraseText !== "削除"} onClick={async () => {
+  return <section className="settings-group"><h2>クラウド保存</h2>{information}{userEmail ? <><p>{userEmail}</p><button className="secondary-button" disabled={busy || disabled} onClick={async () => { setBusy(true); const { error } = await client.auth.signOut(); if (error) setMessage("ログアウトできませんでした。再度お試しください。"); setBusy(false); }}>ログアウト</button><button className="text-button" disabled={busy || disabled} onClick={() => setEraseOpen(!eraseOpen)}>このアプリのクラウド記録を削除</button>{eraseOpen && <div><p>所有するすべての住まい・製品・お手入れ・履歴を削除し、参加中の家族共有から退出します。あなたが所有する住まいの記録は、参加家族も使えなくなります。元に戻せません。必要な記録は先にバックアップしてください。</p><p>他のアプリでも使う可能性があるログインアカウントと、端末内の記録は残ります。</p><label><span>確認のため「削除」と入力</span><input value={eraseText} onChange={event => setEraseText(event.target.value)} autoComplete="off" /></label><button className="secondary-button" disabled={busy || disabled || eraseText !== "削除"} onClick={async () => {
           if (!window.confirm("おうちメンテのクラウド記録をすべて削除しますか？元に戻せません。")) return;
           setBusy(true); setMessage("");
           try {

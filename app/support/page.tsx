@@ -1,4 +1,4 @@
-import policy from '../_policies/ja.json';
+import { visible } from '../_policies/visibility';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 
@@ -42,6 +42,6 @@ export default function SupportPage() {
       <p><a href={`mailto:${information.contact}`} style={{ display: 'inline-flex', alignItems: 'center', minHeight: 44, padding: '.75rem 1rem', border: '1px solid var(--line)', borderRadius: 12 }}>メールアプリを開く</a></p>
       <p style={paragraph}>端末の種類、アプリのバージョン、困っている操作、表示されたエラーをお知らせください。パスワード・確認コード・カード番号は送らないでください。画像を添える場合は、不要な個人情報を隠してください。</p>
     </section>
-    {policy.effective && <p><Link href="/terms">利用規約</Link>　<Link href="/privacy">プライバシーポリシー</Link></p>}
+    {visible && <p><Link href="/terms">利用規約</Link>　<Link href="/privacy">プライバシーポリシー</Link></p>}
   </main>;
 }

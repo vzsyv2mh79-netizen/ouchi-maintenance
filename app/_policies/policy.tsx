@@ -3,15 +3,16 @@ import Link from 'next/link';
 import policy from './ja.json';
 import styles from './policy.module.css';
 
+import { published, visible } from './visibility';
+
 type Kind = 'terms' | 'privacy';
-// No production fallback to draft text, including on Preview deployments.
-export const published = Boolean(policy.effective);
 export function policyMetadata(kind: Kind) {
+  if (!visible) return {title: 'おうちメンテ', robots: {index: false, follow: false}};
   return { title: policy[kind].title + ' | おうちメンテ', description: policy[kind].lead,
     robots: {index: published, follow: published} };
 }
 export function Policy({kind}: {kind: Kind}) {
-  if (!published && (process.env.VERCEL || process.env.OUCHI_LOCAL_POLICY_PREVIEW !== '1')) notFound();
+  if (!visible) notFound();
   const doc = policy[kind];
   const other = kind === 'terms' ? 'privacy' : 'terms';
   return <main className={styles.page} id="top">
