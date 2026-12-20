@@ -198,8 +198,13 @@ test('actual private Storage removal verifies absence and persists exact leased 
   const deniedUsage=await admin.rpc('maintenance_attachment_usage',{target_user:userID,verified_session:claims.session_id,expected_epoch:epoch.data});assert.equal(deniedUsage.error,null);assert.equal(deniedUsage.data.usedFiles,0);assert.equal(deniedUsage.data.reservedFiles,0);
   const bytes=Buffer.from('synthetic-disposable-file'),hash=createHash('sha256').update(bytes).digest('hex');
   const reservation={target_user:userID,verified_session:claims.session_id,expected_epoch:epoch.data,target_product:product,attachment_id:file,byte_count:bytes.length,media_type:'image/png',measured_sha256:hash};
-  const reserved=await admin.rpc('reserve_maintenance_attachment',reservation);assert.equal(reserved.error,null);assert.equal(reserved.data,file);
-  assert.equal((await admin.rpc('reserve_maintenance_attachment',reservation)).data,file);assert.ok((await user.rpc('reserve_maintenance_attachment',reservation)).error);
+  const recoverySql=sql=>execFileSync('docker',['compose','-p','ouchi-identity-ci','-f','tests/fixtures/auth/compose.yml','exec','-T','db','psql','-U','postgres','-d','auth_test','-v','ON_ERROR_STOP=1','-At'],{input:sql,timeout:10000,encoding:'utf8',stdio:['pipe','pipe','pipe']});
+  // Disposable Compose database only. Check fail-closed defaults before synthetic admission.
+  assert.match((await admin.rpc('reserve_maintenance_upload_capacity',reservation)).error?.message??'',/budget unavailable/i);
+  assert.equal(recoverySql(`select count(*) from maintenance_private.product_attachments where id='${file}'`).trim(),'0');
+  recoverySql('update maintenance_private.attachment_app_budget_policy set enabled=true,writer_coverage_verified=true,budget_bytes=1048576 where id=1');
+  const reserved=await admin.rpc('reserve_maintenance_upload_capacity',reservation);assert.equal(reserved.error,null);assert.equal(reserved.data,file);
+  assert.equal((await admin.rpc('reserve_maintenance_upload_capacity',reservation)).data,file);assert.ok((await user.rpc('reserve_maintenance_upload_capacity',reservation)).error);
   const writeAttempt=randomUUID(),writeArgs={target_user:userID,verified_session:claims.session_id,expected_epoch:epoch.data,target_attachment:file,target_attempt:writeAttempt};
   const startedWrite=await admin.rpc('begin_maintenance_attachment_write',writeArgs);assert.equal(startedWrite.error,null);assert.deepEqual(startedWrite.data,{attemptID:writeAttempt,started:true,settled:false});
   assert.deepEqual((await admin.rpc('begin_maintenance_attachment_write',writeArgs)).data,{attemptID:writeAttempt,started:false,settled:false});assert.ok((await user.rpc('begin_maintenance_attachment_write',writeArgs)).error);
@@ -372,6 +377,7 @@ test('actual private Storage removal verifies absence and persists exact leased 
   finally{for(const key of routeEnvKeys){if(routeEnvBefore[key]===undefined)delete process.env[key];else process.env[key]=routeEnvBefore[key];}}
 assert.equal(paidResult.status,200);assert.deepEqual(await paidResult.json(),{saved:true,attachmentId:paidFile});
   const paidRetry=await uploadProductAttachment(paidRequest(),paidProduct,paidFile,storedAttachmentUploadServices(admin,'Sandbox'));assert.equal(paidRetry.status,200);
+  assert.equal(recoverySql(`select count(*) from maintenance_private.attachment_capacity_claims where claim_id='${paidFile}' and purpose='upload'`).trim(),'1');
   const paidReadArgs={target_user:otherSignup.data.user.id,verified_session:otherClaims.session_id,expected_epoch:otherEpoch.data,attachment_id:paidFile};
   assert.equal((await admin.rpc('read_maintenance_attachment',paidReadArgs)).data.id,paidFile);
   // Exercise the formal shared service handler against real disposable Auth,
@@ -422,7 +428,7 @@ assert.equal(paidResult.status,200);assert.deepEqual(await paidResult.json(),{sa
   // Hold a real family upload at the HTTP gateway while owner deletion captures it.
   const lateFile=randomUUID(),lateAttempt=randomUUID(),lateBytes=Buffer.from([137,80,78,71,13,10,26,10]),lateHash=createHash('sha256').update(lateBytes).digest('hex');
   const lateReservation={target_user:otherSignup.data.user.id,verified_session:otherClaims.session_id,expected_epoch:otherEpoch.data,target_product:product,attachment_id:lateFile,byte_count:lateBytes.length,media_type:'image/png',measured_sha256:lateHash};
-  const lateReserved=await admin.rpc('reserve_maintenance_attachment',lateReservation);assert.equal(lateReserved.error,null);assert.equal(lateReserved.data,lateFile);
+  const lateReserved=await admin.rpc('reserve_maintenance_upload_capacity',lateReservation);assert.equal(lateReserved.error,null);assert.equal(lateReserved.data,lateFile);
   const lateWriteArgs={target_user:otherSignup.data.user.id,verified_session:otherClaims.session_id,expected_epoch:otherEpoch.data,target_attachment:lateFile,target_attempt:lateAttempt};
   const lateStarted=await admin.rpc('begin_maintenance_attachment_write',lateWriteArgs);assert.equal(lateStarted.error,null);assert.equal(lateStarted.data.started,true);
   const latePath=`${otherSignup.data.user.id}/${otherEpoch.data}/${lateFile}.png`;pausedFileID=lateFile;
@@ -460,7 +466,6 @@ assert.equal(paidResult.status,200);assert.deepEqual(await paidResult.json(),{sa
    const payload={environment:'Sandbox',notificationId:noticeID,notificationType:'CONSUMPTION_REQUEST',signedAt:100,disposition:'needs_reconciliation',accountToken:token,originalTransactionId:original};
    const result=await admin.rpc('record_maintenance_verified_notification',{payload,proof_sha256:'2'.repeat(64)});assert.equal(result.error,null);assert.equal(result.data,'inserted');
   }
-  const recoverySql=sql=>execFileSync('docker',['compose','-p','ouchi-identity-ci','-f','tests/fixtures/auth/compose.yml','exec','-T','db','psql','-U','postgres','-d','auth_test','-v','ON_ERROR_STOP=1','-At'],{input:sql,timeout:10000,encoding:'utf8',stdio:['pipe','pipe','pipe']});
   // Retained legacy proof rows are synthetic operator fixtures only. They do
   // not claim Apple key/receipt verification or current registration approval.
   const legacyRestoreKey=Buffer.alloc(32,1).toString('base64'),foreignRestoreKey=Buffer.alloc(32,2).toString('base64');
@@ -507,7 +512,7 @@ assert.equal(paidResult.status,200);assert.deepEqual(await paidResult.json(),{sa
   const capturedWhilePaused=await admin.rpc('read_maintenance_deletion_objects',args);assert.equal(capturedWhilePaused.error,null);assert.equal(capturedWhilePaused.data.length,2);assert.ok(capturedWhilePaused.data.some(item=>item.id===lateFile&&item.uploaderID===otherSignup.data.user.id));
   const lateAbsenceArgs={...args,target_attachment:lateFile};assert.equal((await admin.rpc('confirm_maintenance_deletion_object_absence',lateAbsenceArgs)).data,false);
   assert.ok((await admin.rpc('begin_maintenance_attachment_write',lateWriteArgs)).error);
-  assert.ok((await admin.rpc('reserve_maintenance_attachment',{...reservation,attachment_id:randomUUID()})).error);assert.ok((await admin.rpc('finalize_maintenance_attachment',completion)).error);assert.equal((await admin.rpc('read_maintenance_attachment',sharedReaderArgs)).data,null);assert.deepEqual((await admin.rpc('page_maintenance_attachments',pageArgs)).data,{items:[],next:null});assert.equal((await admin.rpc('maintenance_attachment_usage',usageArgs)).data,null);
+  assert.ok((await admin.rpc('reserve_maintenance_upload_capacity',{...reservation,attachment_id:randomUUID()})).error);assert.ok((await admin.rpc('finalize_maintenance_attachment',completion)).error);assert.equal((await admin.rpc('read_maintenance_attachment',sharedReaderArgs)).data,null);assert.deepEqual((await admin.rpc('page_maintenance_attachments',pageArgs)).data,{items:[],next:null});assert.equal((await admin.rpc('maintenance_attachment_usage',usageArgs)).data,null);
   assert.equal(await dispatchRegisteredSandboxPush(nativeRegistered.data,1,Date.now()+1000,dispatchDeps),'skipped');assert.equal(syntheticSends,2);
   assert.equal((await admin.rpc('maintenance_native_push_allowed',{registration_id:nativeRegistered.data})).data,false);assert.ok((await admin.rpc('register_maintenance_native_push',nativeArgs)).error);
   assert.equal((await admin.rpc('can_dispatch_maintenance_push',dispatchArgs)).data,false);assert.equal((await admin.rpc('can_dispatch_maintenance_push_test',testDispatchArgs)).data,false);

@@ -55,7 +55,7 @@ export function storedAttachmentUploadServices(db:SupabaseClient,environment:Bil
   reserve:async r=>{
    active();if(!authorized||r.identity!==authorized||r.path!==`${authorized.user}/${authorized.epoch}/${r.id}.${r.file.extension}`)throw Error('Unauthenticated attachment scope');
    await premium(r.identity);
-   const result=await db.rpc('reserve_maintenance_attachment',{target_user:r.identity.user,verified_session:r.identity.session,expected_epoch:r.identity.epoch,target_product:r.product,attachment_id:r.id,byte_count:r.file.size,media_type:r.file.mime,measured_sha256:r.file.sha256});
+   const result=await db.rpc('reserve_maintenance_upload_capacity',{target_user:r.identity.user,verified_session:r.identity.session,expected_epoch:r.identity.epoch,target_product:r.product,attachment_id:r.id,byte_count:r.file.size,media_type:r.file.mime,measured_sha256:r.file.sha256});
    active();if(result.error||result.data!==r.id)throw Error('Attachment reservation unavailable');
    approved=Object.freeze({...r,file:Object.freeze({...r.file,bytes:new Uint8Array(r.file.bytes)})});inspected=false;
   },
