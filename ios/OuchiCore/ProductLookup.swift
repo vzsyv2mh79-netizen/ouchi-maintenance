@@ -77,7 +77,7 @@ public struct ProductLookup: Sendable {
     }
     public func search(_ input: String) async throws -> [ProductCandidate] {
         let model = Self.normalize(input)
-        guard model.range(of: #"^[A-Z0-9][A-Z0-9-]{1,79}$"#, options: .regularExpression) != nil else { throw CloudError.invalidInput }
+        guard model.count <= 80, model.range(of: #"^[A-Z0-9][A-Z0-9-]+(?:\([A-Z0-9]\))?$"#, options: .regularExpression) != nil else { throw CloudError.invalidInput }
         let request = try LookupTransport.request(path: "product-lookup", timeout: 20, body: ["model": model])
         let (data, response) = try await transport(request)
         guard response.url == request.url, response.statusCode == 200, data.count <= 2_000_000 else { throw CloudError.malformedResponse }

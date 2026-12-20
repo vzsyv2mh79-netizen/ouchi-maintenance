@@ -56,6 +56,23 @@ import OuchiCore
                 _ = try suggestion.task(productID: product)
             }
         }
+        // Exercise search itself for every model, including literal color variants.
+        for candidate in known {
+            let expected = ProductLookup.normalize(candidate.modelNumber)
+            let body = try JSONEncoder().encode(["candidates": [candidate]])
+            let service = ProductLookup { request in
+                let json = try JSONDecoder().decode([String: String].self, from: request.httpBody!)
+                precondition(json == ["model": expected] && request.url?.query == nil)
+                return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            let input = expected.replacingOccurrences(of: "(", with: "（").replacingOccurrences(of: ")", with: "）")
+            let match = try await service.search(input)
+            precondition(match.count == 1 && match[0].modelNumber == candidate.modelNumber)
+        }
+        for invalid in ["KI-RX75(W)(H)", "KI-RX75(ZZ)", "KI-RX75)(", String(repeating: "A", count: 78) + "(W)"] {
+            do { _ = try await lookup.search(invalid); fatalError("invalid suffix accepted") }
+            catch { precondition(error as? CloudError == .invalidInput) }
+        }
         let source = CommandLine.arguments.count > 1 ? "provided Web catalog" : "single synthetic fixture"
         print("LookupSmoke PASS: \(source), \(known.count) entries, exact model/normalization, source allowlist, Tokyo dates, preserved conditions. No network.")
     }
