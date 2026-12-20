@@ -57,10 +57,14 @@ print('passed')`).trim(),'passed');
 test('distribution proof never stands in for reviewed public policies or purchase/storage disclosures',()=>{
  assert.equal(run(`valid.update(OUCHI_CLOSURE_REVIEW_ENABLED=True,OUCHI_CLOSURE_PROGRESS_ENABLED=True,OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION='Synthetic timing notice')
 assert len(m.configuration_checks(valid,'submission'))==4
-ready={**valid,'OUCHI_PUBLIC_POLICIES_REVIEWED':True,**{k:'https://ouchi-maintenance.vercel.app/'+k for k in ['OUCHI_TERMS_URL','OUCHI_PRIVACY_URL','OUCHI_SUPPORT_URL']}}
+ready={**valid,'OUCHI_PUBLIC_POLICIES_REVIEWED':True,**{'OUCHI_'+page.upper()+'_URL':'https://ouchi-maintenance.vercel.app/'+page for page in ['terms','privacy','support']}}
 assert m.configuration_checks(ready,'submission')==[]
 assert m.configuration_checks({**ready,'OUCHI_TERMS_URL':'https://example.invalid/terms'},'submission')
-assert len(m.configuration_checks({**ready,'OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED':True},'submission'))==2
+for name in ('OUCHI_TERMS_URL','OUCHI_SUPPORT_URL'):
+ assert m.configuration_checks({**ready,'OUCHI_PRIVACY_URL':ready[name]},'submission')
+issues=m.configuration_checks({**ready,'OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED':True},'submission')
+for flag in ['OUCHI_PURCHASE_DISCLOSURES_REVIEWED','OUCHI_SUBSCRIPTION_OFFER_REVIEWED','OUCHI_ATTACHMENTS_ENABLED']:
+ assert any(flag in issue for issue in issues)
 assert len(m.configuration_checks({**ready,'OUCHI_ATTACHMENTS_ENABLED':True},'submission'))==4
 print('passed')`).trim(),'passed');
 });

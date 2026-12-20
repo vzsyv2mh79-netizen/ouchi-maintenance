@@ -22,7 +22,14 @@ import OuchiCore
         let rejected=try StoreProductCatalogPolicy.eligibleProductIDs([unknown,disguisedTip]);precondition(rejected.isEmpty)
         do { _ = try StoreProductCatalogPolicy.eligibleProductIDs([monthly,monthly,annual]);fatalError("Duplicate catalog identifier accepted") }
         catch { precondition(error as? CloudError == .malformedResponse) }
-        let terms = "https://ouchi.invalid/terms", privacy = "https://ouchi.invalid/privacy", support = "https://ouchi.invalid/support"
+        let origin = "https://ouchi-maintenance.vercel.app"
+        let terms = origin + "/terms", privacy = origin + "/privacy", support = origin + "/support"
+        for incorrect in [terms, support, privacy + "?token=test", privacy + "#fragment",
+                          "https://example.invalid/privacy", "https://other.example.com/privacy", origin + "/privacy/"] {
+            precondition(PurchaseDisclosureLinks(reviewed: true, terms: terms, privacy: incorrect, support: support) == nil)
+            precondition(PublicInformationLinks(publicReview: true, purchaseReview: false,
+                terms: terms, privacy: incorrect, support: support).policies == nil)
+        }
         let links = PurchaseDisclosureLinks(reviewed: true, terms: terms, privacy: privacy, support: support)
         precondition(links?.terms.absoluteString == terms && links?.privacy.absoluteString == privacy && links?.support.absoluteString == support)
         precondition(PurchaseDisclosureLinks(reviewed: false, terms: terms, privacy: privacy, support: support) == nil,
@@ -32,11 +39,11 @@ import OuchiCore
             precondition(PurchaseDisclosureLinks(reviewed: true, terms: terms, privacy: invalid, support: support) == nil)
             precondition(PurchaseDisclosureLinks(reviewed: true, terms: terms, privacy: privacy, support: invalid) == nil)
         }
-        print("PASS: new purchase disclosure configuration requires reviewed destinations; missing, relative, insecure, credential-bearing and malformed destinations are refused. Synthetic URLs are not published or fetched; policy contents and availability remain unverified.")
+        print("PASS: new purchase disclosure configuration requires reviewed destinations; missing, relative, insecure, credential-bearing and malformed destinations are refused. No public URLs were fetched; policy contents and availability remain unverified.")
         let publicSupport = "https://ouchi-maintenance.vercel.app/support"
         let draft = PublicInformationLinks(publicReview: false, purchaseReview: false, terms: terms, privacy: privacy, support: publicSupport)
         precondition(draft.policies == nil && draft.support?.absoluteString == publicSupport)
-        for unsafe in [support, publicSupport + "?token=bad", "https://ouchi-maintenance.vercel.app.invalid/support", ""] {
+        for unsafe in ["https://ouchi.invalid/support", publicSupport + "?token=bad", "https://ouchi-maintenance.vercel.app.invalid/support", ""] {
             let unreviewed = PublicInformationLinks(publicReview: false, purchaseReview: false, terms: terms, privacy: privacy, support: unsafe)
             precondition(unreviewed.policies == nil && unreviewed.support == nil)
         }

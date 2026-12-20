@@ -4,7 +4,8 @@ import argparse,datetime,json,pathlib,plistlib,re,runpy,subprocess,urllib.parse
 
 # Share exactly the listing preflight syntax rule; neither check performs DNS
 # resolution or proves page content, redirects, or operational readiness.
-public_https_url = runpy.run_path(str(pathlib.Path(__file__).with_name("verify-listing-draft.py")))["public_https_url"]
+listing = runpy.run_path(str(pathlib.Path(__file__).with_name("verify-listing-draft.py")))
+public_https_url = listing["public_https_url"]
 
 def encryption_dependency_checks(app, runner=subprocess.run):
     """Guard the reviewed OS-only dependency boundary, not legal classification.
@@ -58,8 +59,9 @@ def configuration_checks(info,stage):
     if stage=='submission':
         if info.get('ITSAppUsesNonExemptEncryption') is not False:
             errors.append('Reviewed Apple OS-only encryption declaration must be a resolved false boolean')
-        for name in ('OUCHI_TERMS_URL','OUCHI_PRIVACY_URL','OUCHI_SUPPORT_URL'):
-            if not public_https_url(info.get(name)):
+        for page, address in listing["PUBLIC_PAGES"].items():
+            name = "OUCHI_" + page.upper() + "_URL"
+            if not public_https_url(info.get(name)) or info[name] != address:
                 errors.append(name+' must be a reviewed public HTTPS page (reachability unverified)')
         # This app offers signup. Match NativeStore.closureReviewConfigured.
         for field in ('OUCHI_CLOSURE_PROGRESS_ENABLED','OUCHI_CLOSURE_REVIEW_ENABLED'):
@@ -85,10 +87,19 @@ def configuration_checks(info,stage):
         if info.get('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED'):
             if info.get('OUCHI_SUBSCRIPTION_OFFER_REVIEWED') is not True:
                 errors.append('OUCHI_SUBSCRIPTION_OFFER_REVIEWED is required before enabling subscriptions')
+        if info.get('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED') and info.get('OUCHI_ATTACHMENTS_ENABLED') is not True:
+            errors.append('OUCHI_ATTACHMENTS_ENABLED required for the reviewed subscription offer')
         if info.get('OUCHI_ATTACHMENTS_ENABLED'):
-            for name in ('OUCHI_ATTACHMENT_MAXIMUM_BYTES','OUCHI_ATTACHMENT_MAXIMUM_FILES','OUCHI_ATTACHMENT_MAXIMUM_FILE_BYTES'):
-                if not isinstance(info.get(name),int) or isinstance(info.get(name),bool) or info[name]<=0:errors.append(name+' must be a reviewed positive limit')
-            if not str(info.get('OUCHI_ATTACHMENT_RETENTION_DESCRIPTION','')).strip():errors.append('Attachment retention explanation is missing')
+            # Match the submitted capacity to the native usage parser and the Japanese terms.
+            for name, expected in {'OUCHI_ATTACHMENT_MAXIMUM_BYTES':104857600,
+                                   'OUCHI_ATTACHMENT_MAXIMUM_FILES':100,
+                                   'OUCHI_ATTACHMENT_MAXIMUM_FILE_BYTES':5242880}.items():
+                if type(info.get(name)) is not int or info[name] != expected:
+                    errors.append(name+' does not match the reviewed capacity')
+            retention = info.get('OUCHI_ATTACHMENT_RETENTION_DESCRIPTION')
+            if (not isinstance(retention,str) or not 0 < len(retention.strip()) <= 2000
+                    or '$(' in retention or '${' in retention):
+                errors.append('Attachment retention explanation is missing, unresolved or oversized')
     return errors
 
 def profile_checks(profile,team,bundle_id,stage,now=None):

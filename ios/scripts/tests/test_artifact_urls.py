@@ -12,7 +12,12 @@ def valid_info():
     return {"SUPABASE_URL":"https://" + "a" * 20 + ".supabase.co", "SUPABASE_PUBLISHABLE_KEY":"sb_publishable_" + "synthetic" * 5,
             "OUCHI_CLOSURE_REVIEW_ENABLED":True, "OUCHI_CLOSURE_PROGRESS_ENABLED":True,
             "OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION":"Synthetic timing notice",
-            "ITSAppUsesNonExemptEncryption":False, "OUCHI_PUBLIC_POLICIES_REVIEWED": True, **dict.fromkeys(FIELDS,"https://example.com/legal")}
+            "ITSAppUsesNonExemptEncryption":False, "OUCHI_PUBLIC_POLICIES_REVIEWED": True, **dict(zip(FIELDS, ("https://ouchi-maintenance.vercel.app/"+page for page in ("terms","privacy","support"))))}
+
+def storage():
+    return {"OUCHI_ATTACHMENTS_ENABLED":True, "OUCHI_ATTACHMENT_MAXIMUM_BYTES":104857600,
+            "OUCHI_ATTACHMENT_MAXIMUM_FILES":100, "OUCHI_ATTACHMENT_MAXIMUM_FILE_BYTES":5242880,
+            "OUCHI_ATTACHMENT_RETENTION_DESCRIPTION":"Synthetic test only"}
 
 class ArtifactURLTests(unittest.TestCase):
     def test_valid_built_plist_configuration(self):
@@ -36,6 +41,30 @@ class ArtifactURLTests(unittest.TestCase):
                     info = valid_info(); info[field] = value
                     self.assertTrue(any(field in error for error in artifact.configuration_checks(info,"submission")))
 
+    def test_each_page_matches_its_reviewed_destination(self):
+        info=valid_info()
+        for field in FIELDS:
+            for wrong in [info[field]+"#draft", info[field]+"?session=synthetic",
+                          "https://example.com/legal", *[info[k] for k in FIELDS if k!=field]]:
+                with self.subTest(field=field,wrong=wrong):
+                    errors=artifact.configuration_checks({**info,field:wrong},"submission")
+                    self.assertEqual(len(errors),1)
+                    self.assertIn(field,errors[0])
+
+    def test_attachment_disclosures_must_match_capacity_and_resolve_to_text(self):
+        info={**valid_info(), **storage()}
+        self.assertEqual(artifact.configuration_checks(info,"submission"),[])
+        for field,value in storage().items():
+            if field=="OUCHI_ATTACHMENTS_ENABLED": continue
+            invalid=[None,True,"","  ","$(TEXT)","${TEXT}","あ"*2001] if type(value) is str else [True,value+1,value-1,str(value),float(value)]
+            for bad in invalid:
+                with self.subTest(field=field,bad=bad):
+                    errors=artifact.configuration_checks({**info,field:bad},"submission")
+                    self.assertEqual(len(errors),1)
+        info.update(OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED=True,OUCHI_PURCHASE_DISCLOSURES_REVIEWED=True,
+                    OUCHI_SUBSCRIPTION_OFFER_REVIEWED=True,OUCHI_ATTACHMENTS_ENABLED=False)
+        self.assertTrue(any("OUCHI_ATTACHMENTS_ENABLED" in e for e in artifact.configuration_checks(info,"submission")))
+
     def test_tip_and_subscription_disclosures_are_independent(self):
         tips = {**valid_info(), "OUCHI_RELEASE_TIPS_ENABLED": True,
                 "OUCHI_PURCHASE_DISCLOSURES_REVIEWED": True}
@@ -44,7 +73,7 @@ class ArtifactURLTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("OUCHI_PURCHASE_DISCLOSURES_REVIEWED", errors[0])
         for with_tips in (False, True):
-            subscriptions = {**tips, "OUCHI_RELEASE_TIPS_ENABLED": with_tips,
+            subscriptions = {**tips, **storage(), "OUCHI_RELEASE_TIPS_ENABLED": with_tips,
                              "OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED": True}
             errors = artifact.configuration_checks(subscriptions, "submission")
             self.assertEqual(len(errors), 1)

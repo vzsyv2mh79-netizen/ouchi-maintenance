@@ -24,11 +24,13 @@ class ListingURLTests(unittest.TestCase):
             with self.subTest(url=url): self.assertFalse(listing.public_https_url(url))
 
     def test_owner_check_preserves_missing_fields_and_checks_both_destinations(self):
-        owner = {"developerName":"Test Developer", "copyright":"2026 Test", "supportURL":"https://example.com/support", "privacyPolicyURL":"https://example.com/privacy"}
+        owner = {"developerName":"Test Developer", "copyright":"2026 Test", "supportURL":"https://ouchi-maintenance.vercel.app/support", "privacyPolicyURL":"https://ouchi-maintenance.vercel.app/privacy"}
         self.assertEqual(listing.check_owner_fields({"ownerFields":owner}), [])
         for field in ["supportURL", "privacyPolicyURL"]:
             bad = dict(owner, **{field:"https://127.1/private"})
             self.assertEqual(len(listing.check_owner_fields({"ownerFields":bad})), 1)
         self.assertTrue(listing.check_owner_fields({"ownerFields":{}}))
+        for url in [owner["supportURL"], "https://example.com/privacy", owner["privacyPolicyURL"]+"?draft=1"]:
+            self.assertTrue(listing.check_owner_fields({"ownerFields":{**owner,"privacyPolicyURL":url}}))
 
 if __name__ == "__main__": unittest.main()

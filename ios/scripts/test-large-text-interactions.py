@@ -106,11 +106,11 @@ SUPABASE_PUBLISHABLE_KEY = sb_publishable_synthetic_review_only
                     SUPABASE_URL='https://aaaaaaaaaaaaaaaaaaaa.supabase.co',
                     SUPABASE_PUBLISHABLE_KEY='sb_publishable_synthetic_review_only', IOS_SANDBOX_BILLING='NO')
         if args.test in ['legal-links', 'all']:
-            # Synthetic display-only destinations; the test never opens them.
+            # Check the canonical destinations in the isolated sample. Do not open the links.
             info.update(OUCHI_PUBLIC_POLICIES_REVIEWED=True, OUCHI_PURCHASE_DISCLOSURES_REVIEWED=False,
-                        OUCHI_TERMS_URL='https://example.invalid/terms',
-                        OUCHI_PRIVACY_URL='https://example.invalid/privacy',
-                        OUCHI_SUPPORT_URL='https://example.invalid/support')
+                        OUCHI_TERMS_URL='https://ouchi-maintenance.vercel.app/terms',
+                        OUCHI_PRIVACY_URL='https://ouchi-maintenance.vercel.app/privacy',
+                        OUCHI_SUPPORT_URL='https://ouchi-maintenance.vercel.app/support')
         (work / 'OuchiMaintenance/Info.plist').write_bytes(plistlib.dumps(info))
         project = work / 'OuchiMaintenance.xcodeproj/project.pbxproj'
         data = plistlib.loads(subprocess.check_output(['plutil', '-convert', 'xml1', '-o', '-', str(project)]))
