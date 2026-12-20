@@ -11,8 +11,15 @@ async function run(){
   for await(const chunk of process.stdin){ input+=chunk; if(input.length>8192) throw Error(); }
   await runReviewLogin(process.argv[2],JSON.parse(input),fetch);
 }
-export async function runReviewLogin(mode,{email,password,publishableKey},transport){
-  if(!['--check','--prepare'].includes(mode)) throw Error();
+export async function runReviewLogin(mode,credentials,transport){
+  if(!['--check','--prepare'].includes(mode) || !credentials ||
+     Object.keys(credentials).sort().join(',')!=='email,expectedUserID,password,publishableKey') throw Error();
+  const {email,password,publishableKey,expectedUserID}=credentials;
+  // Pin both sign-ins to the new Auth user ID recorded when provisioning.
+  // Reusing a display address cannot implicitly transfer approval to another user.
+  if(typeof expectedUserID!=='string' ||
+     !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(expectedUserID) ||
+     typeof email!=='string' || typeof publishableKey!=='string') throw Error();
   if(!/^ouchi-review-[a-f0-9]{16}@example\.com$/.test(email) || typeof password!=='string' ||
       password.length<20 || !/^sb_publishable_[A-Za-z0-9_-]+$/.test(publishableKey)) throw Error();
   const request=async(path,body,token)=>{
@@ -26,10 +33,12 @@ export async function runReviewLogin(mode,{email,password,publishableKey},transp
   const verify=async(allowWrite)=>{
     const session=await request('/auth/v1/token?grant_type=password',{email,password});
     const token=session?.access_token;
-    if(!token) throw Error();
+    if(typeof token!=='string' || !token) throw Error();
     try {
       const user=await request('/auth/v1/user',undefined,token);
-      if(user?.email!==email || !user.id || user.id!==session.user?.id ||
+      if(session.user?.id!==expectedUserID || session.user?.email!==email ||
+        user?.email!==email || user.id!==expectedUserID || user.is_anonymous || user.new_email ||
+        (user.factors!=null && !Array.isArray(user.factors)) ||
         user.role!=='authenticated' || !user.email_confirmed_at || user.factors?.length) throw Error();
       const rpc=(name,body)=>request('/rest/v1/rpc/'+name,body,token);
       const hasSharing=async home=>{

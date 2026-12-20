@@ -11,7 +11,7 @@ import {seedHomeHandoffFullSchemaFixture} from './fixtures/home-handoff-full-sch
 import {other} from './fixtures/home-handoff-identifiers.mjs';
 import {runReviewLogin} from '../scripts/review-login.mjs';
 
-const input={email:'ouchi-review-0123456789abcdef@example.com',password:'synthetic-only-do-not-use',publishableKey:'sb_publishable_test'};
+const input={expectedUserID:other,email:'ouchi-review-0123456789abcdef@example.com',password:'synthetic-only-do-not-use',publishableKey:'sb_publishable_test'};
 const user={id:other,email:input.email,role:'authenticated',email_confirmed_at:'2026-01-01T00:00:00Z'};
 const answer=data=>new Response(data===undefined?null:JSON.stringify(data));
 const counts={homes:1,products:1,maintenance_tasks:2,maintenance_history:1};
@@ -108,8 +108,28 @@ test('prepare, sign out, independently verify and exercise native review steps w
 
 test('unexpected identities, modes and keys stop before transport',async()=>{
  let sent=0;
- for(const [mode,values] of [['--check',{email:'ordinary@example.com'}],['--other',{}],['--prepare',{publishableKey:'private'}],['--check',{password:'short'}]]){
+ for(const [mode,values] of [['--check',{email:'ordinary@example.com'}],['--other',{}],['--prepare',{publishableKey:'private'}],['--check',{password:'short'}],
+  ['--prepare',{expectedUserID:undefined}],['--check',{expectedUserID:'not-a-uuid'}],
+  ['--prepare',{email:[input.email]}],['--check',{serviceKey:'unexpected'}]]){
   await assert.rejects(runReviewLogin(mode,{...input,...values},async()=>{sent++;}));
  }
  assert.equal(sent,0);
+});
+
+test('a replacement user or pending email change never reaches household APIs, and the local session is ended',async()=>{
+ const replacement={...user,id:randomUUID()};
+ for(const [sessionUser,currentUser] of [[replacement,replacement],[replacement,user],[user,replacement],
+    [user,{...user,new_email:'waiting@example.com'}],[user,{...user,is_anonymous:true}],[user,{...user,factors:{}}]]){
+  const paths=[];
+  await assert.rejects(runReviewLogin('--prepare',input,async(url,options)=>{
+   const path=new URL(url).pathname+new URL(url).search;
+   paths.push(path);
+   if(path==='/auth/v1/token?grant_type=password')return answer({access_token:'local-test',user:sessionUser});
+   assert.equal(options.headers.Authorization,'Bearer local-test');
+   if(path==='/auth/v1/user')return answer(currentUser);
+   if(path==='/auth/v1/logout?scope=local')return answer();
+   assert.fail('Unexpected API');
+  }));
+  assert.deepEqual(paths,['/auth/v1/token?grant_type=password','/auth/v1/user','/auth/v1/logout?scope=local']);
+ }
 });
