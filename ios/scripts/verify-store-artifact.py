@@ -63,6 +63,15 @@ def configuration_checks(info,stage):
             name = "OUCHI_" + page.upper() + "_URL"
             if not public_https_url(info.get(name)) or info[name] != address:
                 errors.append(name+' must be a reviewed public HTTPS page (reachability unverified)')
+        # New sign-ins need a way to bind their session before the deletion
+        # screen can load the active registration. A household alone is not proof.
+        if info.get('OUCHI_EXPLICIT_ENROLLMENT_ENABLED') is not True:
+            errors.append('OUCHI_EXPLICIT_ENROLLMENT_ENABLED required to reach registration and account deletion after sign-in')
+        if info.get('OUCHI_SANDBOX_REVIEW_SERVER',False) is not False:
+            errors.append('OUCHI_SANDBOX_REVIEW_SERVER must be off for the public app')
+        billing=info.get('IOS_SANDBOX_BILLING', 'NO')
+        if billing is not False and billing != 'NO':
+            errors.append('IOS_SANDBOX_BILLING must be off for the public app')
         # This app offers signup. Match NativeStore.closureReviewConfigured.
         for field in ('OUCHI_CLOSURE_PROGRESS_ENABLED','OUCHI_CLOSURE_REVIEW_ENABLED'):
             if info.get(field) is not True:

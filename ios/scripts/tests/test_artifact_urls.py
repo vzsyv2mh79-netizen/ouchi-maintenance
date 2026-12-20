@@ -10,6 +10,7 @@ FIELDS = ("OUCHI_TERMS_URL", "OUCHI_PRIVACY_URL", "OUCHI_SUPPORT_URL")
 
 def valid_info():
     return {"SUPABASE_URL":"https://" + "a" * 20 + ".supabase.co", "SUPABASE_PUBLISHABLE_KEY":"sb_publishable_" + "synthetic" * 5,
+            "OUCHI_EXPLICIT_ENROLLMENT_ENABLED":True,
             "OUCHI_CLOSURE_REVIEW_ENABLED":True, "OUCHI_CLOSURE_PROGRESS_ENABLED":True,
             "OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION":"Synthetic timing notice",
             "ITSAppUsesNonExemptEncryption":False, "OUCHI_PUBLIC_POLICIES_REVIEWED": True, **dict(zip(FIELDS, ("https://ouchi-maintenance.vercel.app/"+page for page in ("terms","privacy","support"))))}
@@ -95,6 +96,21 @@ class ArtifactURLTests(unittest.TestCase):
         for key in ["OUCHI_RELEASE_TIPS_ENABLED","OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED"]:
             errors = artifact.configuration_checks({**valid_info(),key:True},"submission")
             self.assertTrue(any("OUCHI_PURCHASE_DISCLOSURES_REVIEWED" in err for err in errors))
+
+    def test_reviewer_must_reach_registration_in_the_public_build(self):
+        info=valid_info()
+        for field, values in [
+            ("OUCHI_EXPLICIT_ENROLLMENT_ENABLED",[None,False,1,"YES"]),
+            ("OUCHI_SANDBOX_REVIEW_SERVER",[True,0,"NO","$(SERVER)"]),
+            ("IOS_SANDBOX_BILLING",[True,0,0.0,"YES","$(BILLING)"])]:
+            for value in values:
+                candidate={**info,field:value}
+                if value is None: del candidate[field]
+                with self.subTest(field=field,value=value):
+                    self.assertEqual(artifact.configuration_checks(candidate,"distribution"),[])
+                    errors=artifact.configuration_checks(candidate,"submission")
+                    self.assertEqual(len(errors),1)
+                    self.assertIn(field,errors[0])
 
     def test_signup_requires_in_app_deletion_access_before_submission(self):
         info = valid_info()
