@@ -1,7 +1,7 @@
 {
   "status": "source_inventory_not_final_app_store_answers",
-  "sourceHead": "672aefc835273f626b6636390b5e33ddf8ea2fe0",
-  "checkedAt": "2026-10-15",
+  "sourceHead": "efaf0970597993d8a8564e1088cc2f62f9c9942f",
+  "checkedAt": "2026-12-20",
   "interpretation": "Apple collection includes data transmitted off-device and retained beyond real-time servicing, including app-functionality and third-party processing. A required-reason manifest is not proof of no personal data collection.",
   "currentManifestCategories": [
     {
@@ -45,13 +45,13 @@
         "ios/OuchiCore/HouseholdAPI.swift: cloud create/update/delete operations",
         "ios/OuchiMaintenance/NativeRootView.swift: editors and PrivacyInformation"
       ]
-    }
-  ],
-  "additionalFeatureCategoriesBeforeEnablement": [
+    },
     {
-      "candidate": "Photos or Videos",
-      "manifestType": "NSPrivacyCollectedDataTypePhotosorVideos",
-      "scope": "user-selected image upload; PDF warranty content also needs Other User Content",
+      "type": "NSPrivacyCollectedDataTypePhotosorVideos",
+      "data": "user-selected image upload; PDF warranty content also needs Other User Content",
+      "purpose": "app functionality",
+      "linked": true,
+      "tracking": false,
       "evidence": [
         "ios/OuchiCore/AttachmentImagePreparation.swift",
         "ios/OuchiMaintenance/NativeRootView.swift: photo/warranty section",
@@ -60,9 +60,11 @@
       "gate": "formal upload/storage service and submitted-build configuration, shared-access limits, image/PDF retention and processors must be verified"
     },
     {
-      "candidate": "Purchase History",
-      "manifestType": "NSPrivacyCollectedDataTypePurchaseHistory",
-      "scope": "verified Apple purchase/renewal/tip/restore transaction history linked by account token",
+      "type": "NSPrivacyCollectedDataTypePurchaseHistory",
+      "data": "verified Apple purchase/renewal/tip/restore transaction history linked by account token",
+      "purpose": "app functionality",
+      "linked": true,
+      "tracking": false,
       "evidence": [
         "ios/OuchiMaintenance/PurchaseManager.swift",
         "supabase/migrations/20261010142053_ouchi_verified_transaction_ledger.sql",
@@ -71,16 +73,20 @@
       "gate": "real signed Apple Sandbox, final sale/restore configuration, ledger retention/erasure and live policy must be verified"
     },
     {
-      "candidate": "Device ID",
-      "manifestType": "NSPrivacyCollectedDataTypeDeviceID",
-      "scope": "APNs app/device token and App Attest per-device registration key, linked to app enrollment; not IDFA",
+      "type": "NSPrivacyCollectedDataTypeDeviceID",
+      "data": "APNs app/device token and App Attest per-device registration key, linked to app enrollment; not IDFA",
+      "purpose": "app functionality",
+      "linked": true,
+      "tracking": false,
       "evidence": [
         "supabase/migrations/20261011004515_ouchi_native_notification_registry.sql",
         "supabase/migrations/20261011142510_ouchi_restore_challenge_ledger.sql",
         "ios/OuchiCore/AppAttestRegistrationAPI.swift"
       ],
       "gate": "confirm classification of active identifiers, retained server evidence and provider practices; this path is prepared and independently gated"
-    },
+    }
+  ],
+  "additionalFeatureCategoriesBeforeEnablement": [
     {
       "candidate": "User ID / Other User Content",
       "scope": "prepared deletion request ID, fixed account/inventory binding, scoped hashed status credential and expiry, completion proofs; Keychain keeps the plaintext credential on the originating device",
@@ -104,7 +110,7 @@
     },
     {
       "candidate": "Customer Support",
-      "reason": "operator and support channel are not confirmed; do not assume the optional-disclosure exemption"
+      "reason": "A support contact is identified. Verify message processing, retention and how often the channel is used before deciding on disclosure."
     },
     {
       "candidate": "Tracking status",
@@ -118,7 +124,7 @@
     "precise location, phone contacts and unrestricted photo library: no structured collection path identified; user-entered content may still contain personal information"
   ],
   "beforeSubmission": [
-    "Review final build flags and enabled data paths; add all active additional categories",
+    "Compare every declaration with features available in the submitted build, including account closure and restore. Check any newly enabled data paths.",
     "Inspect actual signed archive privacy report and bundled manifests",
     "Confirm provider logs, retention, linkage, support and tracking",
     "Confirm operator, policy URL, legal text, deletion and unresolved restore retention",
@@ -132,7 +138,7 @@
     "https://developer.apple.com/documentation/technotes/tn3184-adding-data-collection-details-to-your-privacy-manifest",
     "https://developer.apple.com/documentation/bundleresources/describing-data-use-in-privacy-manifests"
   ],
-  "workingTreeAddition": "canonical receipt token validation and deletion receipt inventory update; prepared route remains disabled",
+  "workingTreeAddition": "Reconcile the seven source declarations. Separate public policy visibility from sales. The earlier signed build review below is historical.",
   "officialReviewDate": "2026-10-13",
   "requiredReasonAPIReview": {
     "status": "source_unsigned_release_and_signed_distribution_manifest_verified",

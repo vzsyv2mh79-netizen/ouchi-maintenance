@@ -1,5 +1,12 @@
 # Purchase disclosure release gate
 
+The native sign-in and settings screens must provide access to the reviewed policies even if sales are paused. Configure all three destinations below and set the Boolean `OUCHI_PUBLIC_POLICIES_REVIEWED` only after checking the actual public text. A completed purchase disclosure review also qualifies for display. The public review flag cannot enable sales. Before either review, only the exact configured first-party support URL can be shown independently. Test the signed-out and signed-in paths with `test-large-text-interactions.py --test legal-links` and verify live destinations independently. The UI test uses an isolated copy and does not open the URLs.
+
+For submission, this app offers signup. The built app must also expose the account deletion request and progress screens with a reviewed processing explanation. The submission check rejects missing flags or an absent, unresolved or oversized explanation. This cannot verify an operational backend or the accuracy of the stated deadline. Confirm the whole flow and the notice of completion separately. Distribution checks for intermediate builds do not require public release flags.
+
+- https://developer.apple.com/app-store/review/guidelines/#privacy
+- https://developer.apple.com/support/offering-account-deletion-in-your-app/
+
 New purchases require the existing environment, account binding, fresh server rights and explicit product rollout gates. They additionally require `OUCHI_PURCHASE_DISCLOSURES_REVIEWED` to be a Boolean `true` and all three published destinations:
 
 - `OUCHI_TERMS_URL`

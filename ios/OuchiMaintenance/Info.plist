@@ -47,6 +47,8 @@
 	<false/>
 	<key>OUCHI_RELEASE_TIPS_ENABLED</key>
 	<false/>
+	<key>OUCHI_PUBLIC_POLICIES_REVIEWED</key>
+	<false/>
 	<key>OUCHI_PURCHASE_DISCLOSURES_REVIEWED</key>
 	<false/>
 	<key>OUCHI_TERMS_URL</key>

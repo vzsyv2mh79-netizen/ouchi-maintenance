@@ -10,7 +10,9 @@ FIELDS = ("OUCHI_TERMS_URL", "OUCHI_PRIVACY_URL", "OUCHI_SUPPORT_URL")
 
 def valid_info():
     return {"SUPABASE_URL":"https://" + "a" * 20 + ".supabase.co", "SUPABASE_PUBLISHABLE_KEY":"sb_publishable_" + "synthetic" * 5,
-            "ITSAppUsesNonExemptEncryption":False, **dict.fromkeys(FIELDS,"https://example.com/legal")}
+            "OUCHI_CLOSURE_REVIEW_ENABLED":True, "OUCHI_CLOSURE_PROGRESS_ENABLED":True,
+            "OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION":"Synthetic timing notice",
+            "ITSAppUsesNonExemptEncryption":False, "OUCHI_PUBLIC_POLICIES_REVIEWED": True, **dict.fromkeys(FIELDS,"https://example.com/legal")}
 
 class ArtifactURLTests(unittest.TestCase):
     def test_valid_built_plist_configuration(self):
@@ -49,6 +51,40 @@ class ArtifactURLTests(unittest.TestCase):
             self.assertIn("OUCHI_SUBSCRIPTION_OFFER_REVIEWED", errors[0])
             subscriptions["OUCHI_SUBSCRIPTION_OFFER_REVIEWED"] = True
             self.assertEqual(artifact.configuration_checks(subscriptions, "submission"), [])
+
+    def test_syntax_cannot_substitute_for_policy_review(self):
+        info = valid_info()
+        del info["OUCHI_PUBLIC_POLICIES_REVIEWED"]
+        for missing in [info, {**info, "OUCHI_PUBLIC_POLICIES_REVIEWED":False}]:
+            self.assertTrue(any("visible native policy links" in err
+                                for err in artifact.configuration_checks(missing,"submission")))
+        for key in ["OUCHI_PUBLIC_POLICIES_REVIEWED","OUCHI_PURCHASE_DISCLOSURES_REVIEWED"]:
+            for invalid in [1,"YES","$(UNRESOLVED)",None]:
+                with self.subTest(key=key,invalid=invalid):
+                    self.assertTrue(artifact.configuration_checks({**info,key:invalid},"submission"))
+            self.assertEqual(artifact.configuration_checks({**info,key:True},"submission"),[])
+        for key in ["OUCHI_RELEASE_TIPS_ENABLED","OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED"]:
+            errors = artifact.configuration_checks({**valid_info(),key:True},"submission")
+            self.assertTrue(any("OUCHI_PURCHASE_DISCLOSURES_REVIEWED" in err for err in errors))
+
+    def test_signup_requires_in_app_deletion_access_before_submission(self):
+        info = valid_info()
+        notice = "OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION"
+        fields = ["OUCHI_CLOSURE_PROGRESS_ENABLED", "OUCHI_CLOSURE_REVIEW_ENABLED", notice]
+        for field in fields:
+            bad = [False, "YES", 1] if field != notice else [True, "  ", "あ"*683, "$(NOTICE)", "${NOTICE}"]
+            for value in [None, *bad]:
+                candidate = info.copy()
+                if value is None:
+                    del candidate[field]
+                else:
+                    candidate[field] = value
+                with self.subTest(field=field, value=value):
+                    self.assertEqual(artifact.configuration_checks(candidate,"distribution"), [])
+                    errors = artifact.configuration_checks(candidate,"submission")
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(field, errors[0])
+        self.assertEqual(artifact.configuration_checks({**info, notice:"あ"*682+"12"},"submission"), [])
 
     def test_development_stage_does_not_claim_submission_acceptance(self):
         info = valid_info()

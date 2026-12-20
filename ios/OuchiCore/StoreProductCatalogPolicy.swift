@@ -25,6 +25,24 @@ public struct PurchaseDisclosureLinks: Equatable, Sendable {
     }
 }
 
+/// A public policy review can precede purchase approval. No sale controller
+/// consumes this presentation-only type. The known support page stands alone.
+public struct PublicInformationLinks: Sendable {
+    public let policies: PurchaseDisclosureLinks?
+    public let support: URL?
+    public init(publicReview: Bool, purchaseReview: Bool, terms: String, privacy: String, support: String) {
+        policies = PurchaseDisclosureLinks(reviewed: publicReview || purchaseReview,
+                                           terms: terms, privacy: privacy, support: support)
+        if let policies {
+            self.support = policies.support
+        } else if support == "https://ouchi-maintenance.vercel.app/support" {
+            self.support = URL(string: support)
+        } else {
+            self.support = nil
+        }
+    }
+}
+
 /// Reviewed service limits, not an entitlement or proof of service delivery.
 public struct SubscriptionOfferDisclosure: Equatable, Sendable {
     public let maximumBytes: Int64

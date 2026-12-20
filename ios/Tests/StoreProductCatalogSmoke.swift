@@ -33,6 +33,20 @@ import OuchiCore
             precondition(PurchaseDisclosureLinks(reviewed: true, terms: terms, privacy: privacy, support: invalid) == nil)
         }
         print("PASS: new purchase disclosure configuration requires reviewed destinations; missing, relative, insecure, credential-bearing and malformed destinations are refused. Synthetic URLs are not published or fetched; policy contents and availability remain unverified.")
+        let publicSupport = "https://ouchi-maintenance.vercel.app/support"
+        let draft = PublicInformationLinks(publicReview: false, purchaseReview: false, terms: terms, privacy: privacy, support: publicSupport)
+        precondition(draft.policies == nil && draft.support?.absoluteString == publicSupport)
+        for unsafe in [support, publicSupport + "?token=bad", "https://ouchi-maintenance.vercel.app.invalid/support", ""] {
+            let unreviewed = PublicInformationLinks(publicReview: false, purchaseReview: false, terms: terms, privacy: privacy, support: unsafe)
+            precondition(unreviewed.policies == nil && unreviewed.support == nil)
+        }
+        for pair in [(true,false),(false,true),(true,true)] {
+            let publicLinks = PublicInformationLinks(publicReview: pair.0, purchaseReview: pair.1, terms: terms, privacy: privacy, support: support)
+            precondition(publicLinks.policies == links && publicLinks.support == links?.support)
+            let invalid = PublicInformationLinks(publicReview: pair.0, purchaseReview: pair.1, terms: "", privacy: privacy, support: publicSupport)
+            precondition(invalid.policies == nil && invalid.support?.absoluteString == publicSupport)
+        }
+        print("PASS: public support independent from policy and purchase review. No partial or unreviewed policy links.")
         let retention = "合成テスト専用。正式な保存方針ではありません。"
         precondition(SubscriptionOfferDisclosure(reviewed: false, maximumBytes: 100, maximumFiles: 2, maximumFileBytes: 50, retention: retention) == nil)
         let invalidOffers: [(Int64, Int, Int64, String)] = [(0, 2, 50, retention), (100, 0, 50, retention), (100, 2, 0, retention), (100, 2, 101, retention), (-1, 2, 50, retention), (100, 2, 50, " \n "), (100, 2, 50, String(repeating: "x", count: 2001))]

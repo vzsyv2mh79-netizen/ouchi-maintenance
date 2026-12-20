@@ -919,10 +919,8 @@ private struct HelpInformation: View {
                     LabeledContent("アプリのバージョン", value: "\(version)（\(build)）")
                         .textSelection(.enabled)
                 }
-                if let links = store.releasePurchaseDisclosureLinks {
-                    Link("問い合わせ先を開く", destination: links.support)
-                } else {
-                    Text("このiPhone版は公開準備中です。正式な問い合わせ先は公開前に掲載します。")
+                if let support = store.publicInformation.support {
+                    Link("問い合わせ先を開く", destination: support)
                 }
                 Text("問い合わせには、困った操作、表示されたエラー、発生した時刻、アプリとiPhoneのバージョンを添えてください。パスワード・確認コード・支払い情報は送らないでください。画面の写真を送るときは、個人情報が写っていないか確認してください。")
             }
@@ -934,7 +932,7 @@ private struct PrivacyInformation: View {
     @EnvironmentObject private var store: NativeStore
     var body: some View {
         List {
-            if let links = store.releasePurchaseDisclosureLinks {
+            if let links = store.publicInformation.policies {
                 Section("正式なご案内") {
                     Link("プライバシーポリシーを開く", destination: links.privacy).accessibilityIdentifier("ouchi.legal.privacy")
                     Link("利用規約を開く", destination: links.terms).accessibilityIdentifier("ouchi.legal.terms")
@@ -943,7 +941,10 @@ private struct PrivacyInformation: View {
                 }
             } else {
                 Section("この説明について") {
-                    Text("このiPhone版は公開準備中です。以下は現在の機能と準備中の機能の説明です。正式なプライバシーポリシーは公開前に掲載します。")
+                    Text("このiPhone版は公開準備中です。正式なプライバシーポリシーと利用規約は公開前に掲載します。")
+                    if let support = store.publicInformation.support {
+                        Link("問い合わせ先を開く", destination: support).accessibilityIdentifier("ouchi.legal.support")
+                    }
                 }
             }
             Section("アカウントと記録") {
@@ -953,23 +954,42 @@ private struct PrivacyInformation: View {
             Section("家族との共有") {
                 Text("招待で参加した家族は、共有した住まいの記録を閲覧・編集・削除できます。家族に共有する記録には、見せたくない情報を入力しないでください。")
             }
-            Section("写真・保証書（準備中）") {
-                Text("写真や保証書をクラウドに保存する機能を準備しています。新しく選んだJPEG・PNG画像は、アップロード前に画像として作り直します。PDFはそのまま送信するため、文書に含まれる氏名や住所なども保存対象になります。")
-                Text("画像に写った個人情報は、画像を作り直しても残ります。保存する内容を確認してください。利用できる容量・保存期間・共有範囲は、機能の公開前に案内します。")
+            Section("品番と説明書の検索") {
+                Text("検索時に品番をサーバーに送ります。必要に応じてメーカー公式サイトにも送ります。")
+                Text("説明書を読み取る際は、公式PDFのURLもサーバーに送ります。")
+                Text("品番やURLに個人情報を入力しないでください。検索した品番が通信の記録に残る場合があります。")
             }
-            Section("購入情報（準備中）") {
-                Text("Appleの購入・復元に対応する機能を準備しています。利用権の確認と二重処理の防止のため、Appleの取引情報とアカウントに対応する購入用の識別子を照合します。端末の表示だけで有料利用権を付けることはありません。")
-                Text("購入できる商品と価格は、購入画面で確認してください。準備中の機能を購入特典として案内することはありません。")
+            if store.attachmentServiceConfigured {
+                Section("写真・保証書") {
+                    Text("登録したファイルは同じ住まいのメンバーも閲覧できます。画像に写った氏名や住所は残ります。PDFは文書の付加情報も含めて送信されます。不要な情報を隠してから登録してください。")
+                }
+            }
+            if store.releasePurchaseRecoveryConfigured || store.sandboxBillingConfigured || store.sandboxRestoreConfigured {
+                Section("購入と復元") {
+                    Text("利用権の確認と二重処理の防止のため、Appleの取引情報とアカウントに対応する購入用の識別子を照合します。カード番号は運営者が受け取りません。")
+                    Text("解約後も記録を閲覧・書き出しできます。ログアウトや退会だけではAppleの定期購入は解約されません。")
+                    Link("Appleの定期購入を確認・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                }
+            }
+            if store.appAttestRegistrationConfigured || store.sandboxRestoreConfigured {
+                Section("端末の確認") {
+                    Text("不正な利用を防ぐため、AppleのApp Attestを使ってアプリと端末を確認し、登録した鍵の識別情報を扱います。")
+                }
             }
             Section("通知と書き出し") {
+                if store.formalNativePushConfiguration != nil {
+                    Text("通知先を登録すると、配信のために端末の通知先識別情報をサーバーに保存します。「設定」→「通知先を管理」から登録状況を確認できます。")
+                }
                 Text("端末のお手入れ通知には住まい名・製品名を表示しません。カレンダー用の書き出しには製品名・お手入れ名が含まれます。記録の書き出しも無料で利用できます。保存先と共有先は利用者が選びます。")
             }
             Section("ログアウトと削除") {
                 Text("ログアウトでは、この端末のログイン情報・保存した記録・一時的な書き出しファイルの整理を行います。通信や端末の状態により完了できない場合は、画面の案内に沿って再試行してください。自分で別の場所に保存・共有したファイルは削除されません。")
-                Text("ログアウトしてもクラウドの記録は残ります。アカウント削除と端末登録の整理は、公開前に正式な手順を整備します。購入記録などの保存期間と削除範囲も、その手順で説明します。")
-            }
-            Section("公開前の確認事項") {
-                Text("運営者・問い合わせ先、正式な規約とプライバシーポリシー、保存期間、利用するサービスのデータの扱いを確定し、公開前に案内します。")
+                Text("ログアウトしてもクラウドの記録は残ります。")
+                if store.closureReviewConfigured {
+                    Text("退会はログイン後の「設定」→「退会の依頼・状況確認」から申請できます。受付と削除の完了は別です。家族の記録への影響と処理にかかる時間を申請前にご確認ください。")
+                } else if store.closureProgressConfigured {
+                    Text("受け付けた退会依頼は「設定」→「保存した退会依頼の状況」から確認できます。")
+                }
             }
         }.navigationTitle("プライバシー").modifier(AdaptiveNavigationTitle())
     }
@@ -1334,12 +1354,13 @@ private struct ReleasePurchaseRecoveryView: View {
                     }
                 }
                 Section("規約と問い合わせ") {
-                    if let links = store.releasePurchaseDisclosureLinks {
+                    if let links = store.publicInformation.policies {
                         Link("利用規約", destination: links.terms)
                         Link("プライバシーポリシー", destination: links.privacy)
                         Link("問い合わせ", destination: links.support)
                     } else {
-                        Text("正式な規約・プライバシーポリシー・問い合わせ先を準備しています。公開前の確認が済むまで、新しい購入は受け付けません。")
+                        Text("正式な規約とプライバシーポリシーを準備しています。新しい購入は受け付けていません。")
+                        if let support = store.publicInformation.support { Link("問い合わせ", destination: support) }
                     }
                 }
                 if store.busy { ProgressView("確認しています") }

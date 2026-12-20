@@ -61,6 +61,24 @@ def configuration_checks(info,stage):
         for name in ('OUCHI_TERMS_URL','OUCHI_PRIVACY_URL','OUCHI_SUPPORT_URL'):
             if not public_https_url(info.get(name)):
                 errors.append(name+' must be a reviewed public HTTPS page (reachability unverified)')
+        # This app offers signup. Match NativeStore.closureReviewConfigured.
+        for field in ('OUCHI_CLOSURE_PROGRESS_ENABLED','OUCHI_CLOSURE_REVIEW_ENABLED'):
+            if info.get(field) is not True:
+                errors.append(field+' required for in-app account deletion')
+        explanation = info.get('OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION')
+        if (not isinstance(explanation,str) or not explanation.strip()
+                or len(explanation.strip().encode('utf-8')) > 2048
+                or '$(' in explanation or '${' in explanation):
+            errors.append('OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION must explain deletion timing in the submitted app')
+        # The native UI hides unreviewed pages even when the URLs parse.
+        # Policy publication never authorizes StoreKit sales.
+        reviewed = info.get('OUCHI_PUBLIC_POLICIES_REVIEWED') is True
+        purchase_review = info.get('OUCHI_PURCHASE_DISCLOSURES_REVIEWED') is True
+        if not (reviewed or purchase_review):
+            errors.append('OUCHI_PUBLIC_POLICIES_REVIEWED or purchase review required for visible native policy links')
+        for field in ('OUCHI_PUBLIC_POLICIES_REVIEWED','OUCHI_PURCHASE_DISCLOSURES_REVIEWED'):
+            if field in info and type(info[field]) is not bool:
+                errors.append(field+' must be a resolved boolean')
         if info.get('OUCHI_RELEASE_TIPS_ENABLED') or info.get('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED'):
             if info.get('OUCHI_PURCHASE_DISCLOSURES_REVIEWED') is not True:
                 errors.append('OUCHI_PURCHASE_DISCLOSURES_REVIEWED is required before enabling purchases')

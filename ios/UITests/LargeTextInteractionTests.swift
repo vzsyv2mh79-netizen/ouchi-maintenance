@@ -22,7 +22,7 @@ final class LargeTextInteractionTests: XCTestCase {
         return app
     }
 
-    private func reach(_ element: XCUIElement, in app: XCUIApplication) {
+    private func reach(_ element: XCUIElement, in app: XCUIApplication, fineScroll: Bool = false) {
         for _ in 0..<30 {
             var bottom = app.frame.maxY - 16
             if app.tabBars.firstMatch.exists { bottom = min(bottom, app.tabBars.firstMatch.frame.minY - 8) }
@@ -33,8 +33,16 @@ final class LargeTextInteractionTests: XCTestCase {
             // tab bar. Bring the entire control into the content viewport.
             let down = element.exists && element.frame.minY < top
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.45 : 0.70))
-            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.70 : 0.45))
-            start.press(forDuration: 0.05, thenDragTo: end)
+            if fineScroll && element.exists && element.frame.intersects(app.frame) {
+                // A full swipe may skip over a large paragraph in either direction.
+                let distance = down ? top - element.frame.minY : element.frame.maxY - bottom
+                let shift = min(max(distance + 12, 65), app.frame.height * 0.25)
+                let end = start.withOffset(CGVector(dx: 0, dy: down ? shift : -shift))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            } else {
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: down ? 0.70 : 0.45))
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
         }
         let diagnostic = XCTAttachment(string: "Target: \(element)\nExists: \(element.exists)\nApp: \(app.frame)\n\(app.debugDescription)")
         diagnostic.name = "unreachable-control-accessibility-tree"
@@ -351,6 +359,26 @@ final class LargeTextInteractionTests: XCTestCase {
         let privacy = app.buttons["データの取り扱い"]
         reach(privacy, in: app)
         privacy.tap()
+        verifyPublicLinks(app)
+        app.terminate()
+    }
+
+    func testPublicLinksBeforeLogin() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.ouchi.review.storecaptures")
+        app.launchEnvironment["OUCHI_REVIEW_SIGNED_OUT"] = "1"
+        app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["signin.email"].waitForExistence(timeout: 45))
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
+        let entry = app.buttons["プライバシーについて"]
+        reach(entry, in: app)
+        entry.tap()
+        verifyPublicLinks(app)
+        app.terminate()
+    }
+
+    private func verifyPublicLinks(_ app: XCUIApplication) {
         for (identifier, label) in [("ouchi.legal.privacy", "プライバシーポリシーを開く"),
                                      ("ouchi.legal.terms", "利用規約を開く"),
                                      ("ouchi.legal.support", "問い合わせ先を開く")] {
@@ -362,7 +390,13 @@ final class LargeTextInteractionTests: XCTestCase {
             XCTAssertTrue(link.isEnabled)
         }
         capture(app, name: "reviewed-legal-links-visible")
-        app.terminate()
+        XCTAssertFalse(app.staticTexts["この説明について"].exists)
+        for label in ["検索時に品番をサーバーに送ります。必要に応じてメーカー公式サイトにも送ります。",
+                      "説明書を読み取る際は、公式PDFのURLもサーバーに送ります。",
+                      "品番やURLに個人情報を入力しないでください。検索した品番が通信の記録に残る場合があります。"] {
+            reach(app.staticTexts[label], in: app, fineScroll: true)
+        }
+        capture(app, name: "model-lookup-privacy")
     }
 
     // Diagnose the two reported findings without hiding or filtering any node.
