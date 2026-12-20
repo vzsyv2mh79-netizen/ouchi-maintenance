@@ -60,7 +60,7 @@ if args.test == 'closure-local-cleanup':
 if args.test == 'closure-custody':
     manifest['scope'] = ['Actual protected iOS Keychain custody before synthetic registration with lost acknowledgement; process restart proves original key against synthetic durable server hash, read-only recovery, unavailable reread retains key and clears old confirmation/status. No actual local erasure.']
 if args.test == 'closure-progress':
-    manifest['scope'] = ['Synthetic real-job states pending/running/failed/complete then unavailable; mutations remain hidden and protected submission count stays2. No receipt-registration or local erasure claim.']
+    manifest['scope'] = ['Synthetic real-job states pending/running/failed/complete then unavailable; mutations remain hidden and protected submission count stays 2. Restart with stale review still hides mutations. No receipt-registration or local erasure claim.']
 if args.test == 'home-management':
     manifest['scope'] = ['Prepared member screen: explicit claim, simulated lost COMMIT acknowledgement, same protected Keychain request after app restart, read-only result reconciliation and explicit local-reference cleanup; synthetic backend only']
     manifest['notVerified'].extend(['Live settings/enrollment HTTP composition', 'real server commit or Auth policy', 'ownerless retirement and file custody'])
@@ -175,7 +175,7 @@ SUPABASE_PUBLISHABLE_KEY = sb_publishable_synthetic_review_only
         run('xcrun', 'simctl', 'ui', device, 'appearance', args.appearance)
         run('xcrun', 'simctl', 'ui', device, 'content_size', args.text_size)
         with (output / 'test.log').open('w') as log:
-            run('xcodebuild', '-project', work / 'OuchiMaintenance.xcodeproj', '-scheme', 'OuchiInteractions',
+            run('xcodebuild', '-jobs', '2', '-project', work / 'OuchiMaintenance.xcodeproj', '-scheme', 'OuchiInteractions',
                 '-configuration', 'Debug', '-destination', 'platform=iOS Simulator,id=' + device,
                 '-derivedDataPath', work / 'DerivedData', '-resultBundlePath', output / 'InteractionTests.xcresult',
                 '-parallel-testing-enabled', 'NO', '-collect-test-diagnostics', 'never',

@@ -591,6 +591,23 @@ import XCTest
         let count = app.staticTexts["closure-review.reference-count"]
         reach(count, in: app, searchingUp: true); XCTAssertEqual(count.label, "保存された依頼：2件")
         app.terminate()
+        // This server now reports missing progress and an older cancellable review.
+        app.launchArguments.removeAll { $0 == "--ouchi-closure-progress-preview" }
+        app.launchArguments.append("--ouchi-require-existing-review-fixture")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["closure-review.sample"].waitForExistence(timeout: 45))
+        let again = app.buttons["closure-review.check." + original]
+        reach(again, in: app); again.tap()
+        let unread = app.staticTexts["closure-review.message"]
+        reach(unread, in: app, longParagraph: true)
+        XCTAssertTrue(unread.label.contains("最新の処理状況を確認できません"))
+        XCTAssertFalse(app.staticTexts["closure-review.progress"].exists)
+        XCTAssertFalse(app.staticTexts["closure-review.status"].exists)
+        XCTAssertFalse(app.buttons["closure-review.cancel"].exists)
+        XCTAssertFalse(app.buttons["closure-review.submit"].exists)
+        XCTAssertFalse(app.secureTextFields["closure-review.password"].exists)
+        capture(app, "closure-job-restart-no-stale-review")
+        app.terminate()
     }
     func testFailedRereadClearsVisibleReceiptAndRetainsReference() {
         let app = launch(failRepeatedRead: true)

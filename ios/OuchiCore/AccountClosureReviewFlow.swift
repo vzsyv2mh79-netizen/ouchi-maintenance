@@ -15,13 +15,19 @@ public struct AccountClosureReviewBinding: Codable, Equatable, Sendable {
     public private(set) var binding: AccountClosureReviewBinding?
     public private(set) var receipt: AccountClosureReviewReceipt?
     public private(set) var progress: AccountClosureProgressReceipt?
-    /// Sticky for this saved submission: a lost later reply must not reopen mutations.
+    /// Sticky for the whole registration, including older saved submissions: a lost later reply must not reopen mutations.
     public private(set) var retirementObserved = false
     /// Fresh exact missing progress/review permits only an explicit SAME-number
     /// intake retry. It never confirms erasure or permits a new submission.
     public private(set) var canRetrySameSubmission = false
     public private(set) var busy = false
     public private(set) var resultUnconfirmed = false
+    public typealias HasProgress = @MainActor (UUID, UUID) throws -> Bool
+    public typealias MarkProgress = @MainActor (AccountClosureReviewBinding) throws -> Void
+    private struct Registration: Hashable { let account: UUID; let epoch: UUID }
+    private var observed = Set<Registration>()
+    private let hasProgress: HasProgress
+    private let markProgress: MarkProgress
     private let api: AccountClosureReviewAPI
     private let persist: Persist
     private var accountID: UUID?
@@ -29,8 +35,12 @@ public struct AccountClosureReviewBinding: Codable, Equatable, Sendable {
     private var revision: UUID?
     private var generation = 0
     private var reconciled = false
-    public init(api: AccountClosureReviewAPI = AccountClosureReviewAPI(), persist: @escaping Persist = { _ in throw CloudError.unavailable }) {
+    public init(api: AccountClosureReviewAPI = AccountClosureReviewAPI(),
+                hasProgress: @escaping HasProgress = { _, _ in false },
+                markProgress: @escaping MarkProgress = { _ in },
+                persist: @escaping Persist = { _ in throw CloudError.unavailable }) {
         self.api = api; self.persist = persist
+        self.hasProgress = hasProgress; self.markProgress = markProgress
     }
     public func bind(accountID: UUID?, epochID: UUID?, revision: UUID?, restored: AccountClosureReviewBinding? = nil) {
         let restoredMatches = restored.map { $0.accountID == accountID && $0.epochID == epochID && valid($0) } ?? false
@@ -39,9 +49,37 @@ public struct AccountClosureReviewBinding: Codable, Equatable, Sendable {
         let sameAccount = self.accountID == accountID && self.epochID == epochID
         self.accountID = accountID; self.epochID = epochID; self.revision = revision
         generation += 1; canRetrySameSubmission = false; busy = false; receipt = nil; progress = nil; reconciled = false
-        if !sameAccount || referenceChanged { retirementObserved = false }
+        if let accountID, let epochID {
+            retirementObserved = observed.contains(Registration(account: accountID, epoch: epochID))
+        } else { retirementObserved = false }
         if !sameAccount { binding = nil }
         if let restored, restoredMatches { binding = restored }
+        resultUnconfirmed = binding != nil
+    }
+    /// Consult every saved reference for this registration. A cancelled older
+    /// request must not reopen intake once another has entered processing.
+    @discardableResult public func restoreProtection() throws -> Bool {
+        let current = try scope()
+        return try protected(current)
+    }
+    private func protected(_ current: (UUID, UUID, Int)) throws -> Bool {
+        try check(current)
+        if retirementObserved { return true }
+        do {
+            let recorded = try hasProgress(current.0, current.1)
+            try check(current)
+            guard recorded else { return false }
+            observed.insert(Registration(account: current.0, epoch: current.1))
+            retirementObserved = true
+            clearActions()
+            return true
+        } catch {
+            if generation == current.2 { clearActions() }
+            throw error
+        }
+    }
+    private func clearActions() {
+        receipt = nil; reconciled = false; canRetrySameSubmission = false
         resultUnconfirmed = binding != nil
     }
     /// Progress is checked before the legacy review. Unmapped/expired progress
@@ -56,14 +94,18 @@ public struct AccountClosureReviewBinding: Codable, Equatable, Sendable {
         let status = try await api.progress(token: token, epochID: binding.epochID, submissionID: binding.submissionID)
         try check(current)
         if let status {
-            retirementObserved = true; progress = status; reconciled = true; resultUnconfirmed = false
+            observed.insert(Registration(account: current.0, epoch: current.1))
+            retirementObserved = true
+            try markProgress(binding)
+            try check(current)
+            progress = status; reconciled = true; resultUnconfirmed = false
             return nil
         }
         // Once processing was observed, even an unavailable receipt cannot
         // restore cancellation/retry or fall back to an older review snapshot.
-        guard !retirementObserved else { return nil }
+        guard try !protected(current) else { return nil }
         let result = try await api.read(token: token, epochID: binding.epochID, submissionID: binding.submissionID)
-        try check(current)
+        guard try !protected(current) else { return nil }
         receipt = result; reconciled = result != nil; resultUnconfirmed = result == nil
         // The scoped read endpoint verifies live original app enrollment before
         // returning this exact missing receipt; transport/protocol errors throw.
@@ -81,7 +123,7 @@ public struct AccountClosureReviewBinding: Codable, Equatable, Sendable {
     /// Explicit new request. A previously unknown/pending submission must be reconciled first.
     public func startNew(password: String, token: String) async throws -> AccountClosureReviewReceipt? {
         let current = try scope()
-        guard !busy, !retirementObserved, binding == nil || (reconciled && receipt?.state == .cancelled) else { throw CloudError.unavailable }
+        guard !busy, try !protected(current), binding == nil || (reconciled && receipt?.state == .cancelled) else { throw CloudError.unavailable }
         let proposed = AccountClosureReviewBinding(accountID: current.0, epochID: current.1, submissionID: UUID())
         let saved = try persist(proposed)
         guard generation == current.2, accountID == current.0, epochID == current.1 else { throw CloudError.authenticationRequired }
@@ -115,12 +157,11 @@ public struct AccountClosureReviewBinding: Codable, Equatable, Sendable {
         return value.accountID != zero && value.epochID != zero && value.submissionID != zero
     }
     private func perform(current: (UUID, UUID, Int), operation: () async throws -> AccountClosureReviewReceipt?) async throws -> AccountClosureReviewReceipt? {
-        guard !busy, !retirementObserved else { throw CloudError.unavailable }
+        guard !busy, try !protected(current) else { throw CloudError.unavailable }
         busy = true; canRetrySameSubmission = false; reconciled = false; resultUnconfirmed = true; receipt = nil
         defer { if generation == current.2 { busy = false } }
         let result = try await operation()
-        try Task.checkCancellation()
-        guard generation == current.2, accountID == current.0, epochID == current.1 else { throw CloudError.authenticationRequired }
+        guard try !protected(current) else { return nil }
         receipt = result; reconciled = result != nil; resultUnconfirmed = result == nil
         return result
     }
