@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { verifyPublished } from '../scripts/verify-public-policies.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
@@ -20,4 +21,34 @@ test('no sale promise or implicit release date in the draft',()=>{
   for(const phrase of ['一回払い','自動更新','解約','復元','無料','消費型']) assert.ok(terms.includes(phrase));
   assert.doesNotMatch(terms,/\d円/);
   for(const phrase of ['品番','Supabase','Vercel','Resend','同意の撤回','バックアップ','共通ログイン','問い合わせ','米国']) assert.ok(JSON.stringify(policy.privacy).includes(phrase));
+});
+
+
+test('anonymous release check compares all policy paragraphs and navigation without following redirects',async()=>{
+  const candidate={...policy,effective:policy.revision};
+  const time=new Date(policy.revision+'T00:00:00Z');
+  const yesterday=new Date(time.getTime()-10*3600000);
+  const urls=[];
+  function reader(transform=x=>x){
+    return async (url,options)=>{
+      const name=url.split('/').pop();
+      urls.push(url);
+      assert.equal(options.redirect,'error');
+      assert.equal(options.credentials,'omit');
+      const doc=candidate[name];
+      const words=doc?[doc.title,'施行日　'+candidate.effective,doc.lead,...doc.sections.flat()]:['使い方・問い合わせ'];
+      const links=['/terms','/privacy','/support','mailto:'+candidate.contact].map(v=>'<a href="'+v+'">link</a>').join('');
+      const html='<main>'+words.map(w=>'<p>'+w+'</p>').join('')+links+candidate.operator+' '+candidate.contact+'</main>';
+      return new Response(transform(html),{headers:{'content-type':'text/html; charset=utf-8'}});
+    };
+  }
+  assert.deepEqual(await verifyPublished(candidate,reader(),time),[]);
+  assert.deepEqual(urls,['terms','privacy','support'].map(x=>'https://ouchi-maintenance.vercel.app/'+x));
+  for(const mutate of [s=>s.replace(candidate.terms.sections[0][1],'<script>'+candidate.terms.sections[0][1]+'</script>'),
+    s=>s.replace('/privacy','/login'),s=>s.replace('<main>','<main>下書き'),s=>s.replace(candidate.operator,''),
+    s=>s.replace('施行日','準備中')]) assert.ok((await verifyPublished(candidate,reader(mutate),time)).length);
+  assert.ok((await verifyPublished(candidate,reader(),yesterday)).length);
+  for(const effective of [null,'2026-02-31','unapproved']) assert.ok((await verifyPublished({...candidate,effective},reader(),time)).length);
+  for(const read of [async()=>new Response('',{status:404}),async()=>new Response('Sign in'),async()=>{throw Error();}])
+    assert.equal((await verifyPublished(candidate,read,time)).length,3);
 });

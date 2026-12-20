@@ -26,3 +26,7 @@
 - [Appleの収集データの定義](https://developer.apple.com/app-store/app-privacy-details/) と [定期購入の説明](https://developer.apple.com/app-store/subscriptions/) で実装と申告を再確認する。
 - [個人情報保護委員会の通則編](https://www.ppc.go.jp/personalinfo/legal/guidelines_tsusoku/) の保有個人データに関する事項を参照。住所を自動掲載せず、本人の求めに応じて遅滞なく回答する案を採用した。
 - [Supabaseのバックアップ](https://supabase.com/docs/guides/platform/backups) はStorageのファイル本体を含まない。[Vercelのログ](https://vercel.com/docs/logs/runtime) の閲覧可能期間と物理削除期限は区別する。[Resendの保存条件](https://resend.com/security/gdpr) は通常プランのメール・ログと受信箱で異なる。全体で一定の削除期限を約束する根拠にはしない。
+
+## 公開後の文面照合
+
+`node scripts/verify-public-policies.mjs` は公開サイトの規約・プライバシー・問い合わせの3ページだけをログインなしで読み取る。施行日、本文、運営者、連絡先、相互リンクを確認する。未施行、404、ログインへの転送、文面の欠落は失敗として扱う。チェック結果から設定を変更したり、審査へ送信したりはしない。結果が正常でも、画面上での読みやすさ、運用状況、提出ビルドからの遷移は別に確認する。
