@@ -52,3 +52,12 @@ test('anonymous release check compares all policy paragraphs and navigation with
   for(const read of [async()=>new Response('',{status:404}),async()=>new Response('Sign in'),async()=>{throw Error();}])
     assert.equal((await verifyPublished(candidate,read,time)).length,3);
 });
+
+test('attachment notices explain shared capacity and reconciliation before a user discards the original',()=>{
+  const clause=(doc,title)=>doc.sections.find(section=>section[0]===title).slice(1).join('');
+  const terms=clause(policy.terms,'写真・保証書の保管を利用する場合');
+  const privacy=clause(policy.privacy,'写真・保証書を保存する場合');
+  assert.match(clause(policy.privacy,'端末に残るもの'),/ファイルの本体と識別子を端末内に一時保存/);
+  for(const phrase of ['サービス全体の空き容量','確認が終わっていない','元のファイル','閲覧・書き出し']) assert.ok(terms.includes(phrase));
+  for(const phrase of ['保存先の識別子','ハッシュ値','再確認','閲覧と書き出し']) assert.ok(privacy.includes(phrase));
+});
