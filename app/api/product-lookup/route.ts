@@ -18,9 +18,12 @@ export async function POST(request: Request) {
 }
 async function candidates(input: string) {
   const model = normalizeModel(input);
-  if (!/^[A-Z0-9][A-Z0-9-]{1,79}$/.test(model)) return lookupReply({error:'品番を確認してください。'}, {status:400});
+  // A literal color suffix such as (W) participates in exact catalog matching.
+  // Only the existing simple model grammar may reach manufacturer searches.
+  if (model.length>80 || !/^[A-Z0-9][A-Z0-9-]+(?:\([A-Z0-9]\))?$/.test(model)) return lookupReply({error:'品番を確認してください。'}, {status:400});
   const curated = lookupModel(model);
   if (curated.length) return lookupReply({candidates:curated});
+  if (model.includes("(")) return lookupReply({candidates:[]});
   const panasonicUrl=panasonicSupportUrl(model),daikinUrl=daikinSupportUrl(model);
   if (!panasonicUrl&&!daikinUrl&&!/^(KI|KC|FU|FP)-/.test(model)) return lookupReply({candidates:[]});
   try {

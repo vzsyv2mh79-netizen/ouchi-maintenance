@@ -8,6 +8,7 @@ const compile=file=>ts.transpileModule(readFileSync(file,'utf8'),{compilerOption
 const catalog=uri(compile('lib/product-lookup.ts'));
 const official=uri(compile('lib/official-lookup.ts').replace('"./product-lookup"',JSON.stringify(catalog)));
 const replies=uri(compile('lib/lookup-json.ts').replace('"next/server"',JSON.stringify(uri('export const NextResponse=Response;'))));
+const {catalog:products,normalizeModel}=await import(catalog);
 const {GET,POST}=await import(uri(compile('app/api/product-lookup/route.ts')
  .replace('"@/lib/product-lookup"',JSON.stringify(catalog))
  .replace('"@/lib/official-lookup"',JSON.stringify(official))
@@ -87,5 +88,29 @@ test('manufacturer requests containing model numbers are uncached and receive no
   assert.equal(new URL(url).hostname,['www.free.dtnet.daikin.co.jp','panasonic.jp','jp.sharp'][i]);
   if(i===2){assert.ok(!url.includes('KI-Z9999'));assert.equal(options.next.revalidate,86400);}
   else{assert.equal(options.cache,'no-store');assert.equal(options.next,undefined);}
+ }
+});
+
+test('every catalog row including full-width color suffixes survives web, POST and legacy GET without model substitution',async t=>{
+ const requests=[];
+ t.mock.method(globalThis,'fetch',async (path,options)=>{
+  assert.equal(path,'/api/product-lookup');
+  requests.push(JSON.parse(options.body).model);
+  return POST(new Request(origin,options));
+ });
+ for(const model of new Set(products.map(x=>normalizeModel(x.modelNumber)))){
+  const expected=products.filter(p=>normalizeModel(p.modelNumber)===model);
+  const r=await lookupRequest(model.replace('(','（').replace(')','）'));
+  assert.equal(requests.at(-1),model);
+  check(r,200);
+  assert.deepEqual((await r.json()).candidates,expected);
+  const previous=await GET(new Request(origin+'?model='+encodeURIComponent(model)));
+  assert.deepEqual((await previous.json()).candidates,expected);
+ }
+ const miss=await lookupRequest('KI-RX75(Z)');
+ assert.deepEqual((await miss.json()).candidates,[]);
+ for(const bad of ['ADW-L40B(','ADW-L40B(W)(H)','ADW-L40B( )','ADW-L40B(W)Z','ADW-L40B(ZZ)','A'.repeat(78)+'(W)']){
+  assert.throws(()=>lookupRequest(bad));
+  check(await post(JSON.stringify({model:bad})),400);
  }
 });

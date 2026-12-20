@@ -11,7 +11,8 @@ function post(path: "/api/product-lookup" | "/api/manual-suggestions", payload: 
 }
 
 export function validLookupModel(input: string) {
-  return /^[A-Z0-9][A-Z0-9-]{1,79}$/.test(normalizeModel(input));
+  const model = normalizeModel(input);
+  return model.length <= 80 && /^[A-Z0-9][A-Z0-9-]+(?:\([A-Z0-9]\))?$/.test(model);
 }
 
 export function lookupRequest(input: string) {
@@ -22,6 +23,6 @@ export function lookupRequest(input: string) {
 
 export function manualRequest(input: string, rawURL: string, consent: boolean) {
   const model = normalizeModel(input);
-  if (!consent || !validLookupModel(model)) throw new Error("Invalid manual request");
+  if (!consent || !/^[A-Z0-9][A-Z0-9-]{1,79}$/.test(model)) throw new Error("Invalid manual request");
   return post("/api/manual-suggestions", {model, url:officialManualUrl(rawURL), manualConsentConfirmed:true});
 }
