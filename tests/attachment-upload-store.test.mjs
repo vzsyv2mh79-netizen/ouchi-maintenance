@@ -13,7 +13,7 @@ function fixture(options={}){
   calls.push(name);let data;
   if(name==='current_maintenance_purchase_account')data=epoch;
   else if(name==='read_maintenance_verified_entitlement'){assert.equal(args.target_user,user);assert.equal(args.verified_session,session);assert.equal(args.target_epoch,epoch);assert.equal(args.target_environment,'Sandbox');reads++;data=options.free||options.expireAtRead===reads?{plan:'free',environment:'Sandbox'}:{plan:'premium',environment:options.wrongEnvironment?'Production':'Sandbox',productId:'ouchi.premium.monthly',expiresAt:Date.now()+60000};}
-  else if(name==='reserve_maintenance_attachment')data=id;
+  else if(name==='reserve_maintenance_upload_capacity'){if(options.reservation)return options.reservation;data=id;}
   else if(name==='begin_maintenance_attachment_write'){data={attemptID:args.target_attempt,started:!attempt&&!options.beginDenied,settled:false};attempt??=args.target_attempt;}
   else if(name==='settle_maintenance_attachment_write'){assert.equal(args.target_attempt,attempt);settled=true;return {data:options.settleAckLost?null:true,error:options.settleAckLost?Error('lost'):null};}
   else if(name==='finalize_maintenance_attachment')return {data:settled?id:null,error:settled?null:Error('pending')};
@@ -24,13 +24,13 @@ function fixture(options={}){
  return {run,calls};
 }
 test('formal adapter verifies server entitlement; editable premium hint cannot grant uploads',async()=>{
- for(const options of [{authFail:true},{free:true},{wrongEnvironment:true}]){const f=fixture(options);assert.equal((await f.run()).status,options.authFail?401:options.free?403:503);assert.ok(!f.calls.includes('reserve_maintenance_attachment'));assert.ok(!f.calls.includes('upload'));}
+ for(const options of [{authFail:true},{free:true},{wrongEnvironment:true}]){const f=fixture(options);assert.equal((await f.run()).status,options.authFail?401:options.free?403:503);assert.ok(!f.calls.includes('reserve_maintenance_upload_capacity'));assert.ok(!f.calls.includes('upload'));}
 });
 test('entitlement is rechecked before reservation and physical write',async()=>{
  for(const expireAtRead of [2,3]){const f=fixture({expireAtRead});assert.equal((await f.run()).status,503);assert.ok(!f.calls.includes('upload'));}
 });
 test('successful write requires acknowledgement, settlement, independent readback and finalization',async()=>{
- const f=fixture();assert.equal((await f.run()).status,200);assert.deepEqual(f.calls.filter(x=>x!=='read_maintenance_verified_entitlement'&&x!=='current_maintenance_purchase_account'),['reserve_maintenance_attachment','download','begin_maintenance_attachment_write','upload','settle_maintenance_attachment_write','download','finalize_maintenance_attachment']);
+ const f=fixture();assert.equal((await f.run()).status,200);assert.deepEqual(f.calls.filter(x=>x!=='read_maintenance_verified_entitlement'&&x!=='current_maintenance_purchase_account'),['reserve_maintenance_upload_capacity','download','begin_maintenance_attachment_write','upload','settle_maintenance_attachment_write','download','finalize_maintenance_attachment']);
  const first=f.calls.filter(x=>x==='upload').length;assert.equal((await f.run()).status,200);assert.equal(f.calls.filter(x=>x==='upload').length,first);
 });
 test('uncertain writes remain pending even when the uploaded object can be read',async()=>{
@@ -65,5 +65,14 @@ test('uncertain Storage inspection and non-SDK 404 cannot begin or send a write'
 test('server errors named NoSuchKey cannot begin a fresh upload; genuine semantic404 remains supported',async()=>{
  for(const [status,semantic,accepted] of [[500,'404',false],[503,'404',false],[403,'404',false],[404,'500',false],[400,undefined,false],[404,'404',true],[400,'404',true]]){
   const f=fixture({absenceError:new StorageApiError('synthetic',status,semantic,'storage','NoSuchKey')});assert.equal((await f.run()).status,accepted?200:503);assert.equal(f.calls.includes('begin_maintenance_attachment_write'),accepted);assert.equal(f.calls.includes('upload'),accepted);
+ }
+});
+
+test('missing budget RPC, wrong receipt or lost acknowledgement never fall back to unmetered storage',async()=>{
+ for(const reservation of [{error:Error('missing RPC')},{data:product},{data:null},{data:id,error:Error('timeout')}]){
+  const f=fixture({reservation});
+  assert.equal((await f.run()).status,503);
+  assert.ok(f.calls.includes('reserve_maintenance_upload_capacity'));
+  assert.ok(!f.calls.some(name=>['reserve_maintenance_attachment','download','begin_maintenance_attachment_write','upload'].includes(name)));
  }
 });
