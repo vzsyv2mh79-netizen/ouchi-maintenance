@@ -66,3 +66,10 @@ test('privacy distinguishes local matches, online lookups, previous builds and o
   const text=policy.privacy.sections.find(([title])=>title==='品番検索と公式サイト').join('');
   for(const phrase of ['端末内の一覧','オンライン検索','旧版','公式PDF','利用条件への同意','リンクを開いた場合','Googleに送られます']) assert.ok(text.includes(phrase));
 });
+
+test('closing registration, Apple renewal and device-local proof of progress are distinct',()=>{
+  const terms=policy.terms.sections.find(([title])=>title==='退会と記録の取り扱い').join('');
+  const local=policy.privacy.sections.find(([title])=>title==='端末に残るもの').join('');
+  for (const phrase of ['退会しても自動では解約されません','受付と削除の完了は別','保存した依頼','完了したとは限りません']) assert.ok(terms.includes(phrase),phrase);
+  for (const phrase of ['依頼番号','処理の開始','ログアウト後も','完了したことを示すものではありません']) assert.ok(local.includes(phrase),phrase);
+});
