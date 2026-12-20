@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {seedHomeHandoffFullSchemaFixture} from './fixtures/home-handoff-full-schema.mjs';
 import {other,owner,os} from './fixtures/home-handoff-identifiers.mjs';
-import {prepareReviewHousehold} from '../scripts/review-household.mjs';
+import {checkReviewAccess,prepareReviewHousehold} from '../scripts/review-household.mjs';
 
 const identity={email:'ouchi-review-0123456789abcdef@example.com',id:other,role:'authenticated',confirmed:true};
 test('rejects an ordinary customer, privileged or unconfirmed identity before any RPC',async()=>{
@@ -12,7 +12,7 @@ test('rejects an ordinary customer, privileged or unconfirmed identity before an
   }
 });
 test('rejects memberships, invites or preexisting products without writing',async()=>{
-  const home={id:randomUUID(),role:'owner'};
+  const home={id:randomUUID(),role:'owner',name:'わが家',kind:'home'};
   for(const extra of [{homes:[home,home]},{homes:[{...home,role:'member'}]},{products:[{name:'Existing'}]},{shared:true}]){
     const load=async()=>({homes:[home],products:[],tasks:[],history:[],...extra});
     await assert.rejects(prepareReviewHousehold({load,hasSharing:async()=>!!extra.shared},identity),/Unexpected review state/);
@@ -52,4 +52,47 @@ test('ordinary RLS, lost response, reload and isolation using the full migration
     await login(other,session);
     assert.deepEqual(await api.load(),sample);
   } finally {await db.close();}
+});
+
+test('preflight stops before household initialisation on a member, renamed or shared home',async()=>{
+  const home={id:randomUUID(),owner_id:identity.id,name:'わが家',kind:'home'};
+  for(const rows of [[{...home,owner_id:null}],[{...home,owner_id:owner}],[home,home],
+    [{...home,name:'Personal'}],[{...home,kind:'second'}],null]){
+    await assert.rejects(checkReviewAccess({read:async()=>rows,hasSharing:async()=>false},identity,{preflight:true}),/Unexpected/);
+  }
+  await assert.rejects(checkReviewAccess({read:async()=>[home],hasSharing:async()=>true},identity,{preflight:true}),/Unexpected/);
+  for(const rows of [[],[home]]){
+    await checkReviewAccess({read:async()=>rows,hasSharing:async()=>false},identity,{preflight:true});
+  }
+});
+
+test('verification reads bounded ordinary tables, never initializes a home or repairs missing data',async()=>{
+  const homes=[{id:randomUUID(),name:'わが家',kind:'home',owner_id:identity.id}];
+  const data={homes,products:[],maintenance_tasks:[],maintenance_history:[]};
+  const paths=[];
+  const access={read:async path=>{
+    paths.push(path);
+    return data[path.split('?')[0]];
+  },hasSharing:async()=>false};
+  await assert.rejects(checkReviewAccess({...access,read:async()=>[]},identity),/Unexpected/);
+  await assert.rejects(checkReviewAccess(access,identity),/Unexpected/);
+  assert.deepEqual(paths,['homes?select=id,owner_id,name,kind&limit=2','products?select=*&limit=2',
+    'maintenance_tasks?select=*&limit=3','maintenance_history?select=*&limit=2']);
+  await prepareReviewHousehold({
+    load:async()=>({homes:[{...homes[0],role:'owner'}],products:data.products,
+      tasks:data.maintenance_tasks,history:data.maintenance_history}),
+    hasSharing:access.hasSharing,
+    add:async(p,t)=>{data.products=[p];data.maintenance_tasks=t;},
+    complete:async id=>{
+      const task=data.maintenance_tasks.find(t=>t.id===id);
+      task.lastCompletedAt='2026-12-20'; task.nextDueAt='2027-01-19';
+      data.maintenance_history=[{taskId:id,productId:task.productId,completedAt:task.lastCompletedAt}];
+    }
+  },identity);
+  const before=structuredClone(data);
+  assert.equal((await checkReviewAccess(access,identity)).history,1);
+  assert.deepEqual(data,before);
+  data.maintenance_history=[];
+  await assert.rejects(checkReviewAccess(access,identity),/Unexpected/);
+  assert.deepEqual(data.maintenance_history,[]);
 });

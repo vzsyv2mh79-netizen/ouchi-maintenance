@@ -1,7 +1,7 @@
 // Local operator utility. stdin is an object from a private credential store.
 // Only the public app key and the ordinary review user's own session are used.
 // Neither account creation nor credential distribution is supported here.
-import {prepareReviewHousehold} from './review-household.mjs';
+import {checkReviewAccess,prepareReviewHousehold} from './review-household.mjs';
 
 const origin='https://hphifiqyypwyxkzfanod.supabase.co';
 async function run(){
@@ -35,16 +35,18 @@ async function run(){
         }
         return false;
       };
-      const refuse=()=>{throw Error();};
-      // load_household creates the default owned home on a user's first load.
-      if(!allowWrite){
-        const owned=await request('/rest/v1/homes?select=id&limit=2',undefined,token);
-        if(!Array.isArray(owned)||owned.length!==1) throw Error();
+      const identity={id:user.id,role:user.role,email,confirmed:true};
+      const read=path=>request('/rest/v1/'+path,undefined,token);
+      if(!allowWrite) {
+        await checkReviewAccess({read,hasSharing},identity);
+        return;
       }
+      // load_household can create a default home. Only call it when provisioning
+      // a fresh user or resuming that user's sole, private, default home.
+      await checkReviewAccess({read,hasSharing},identity,{preflight:true});
       await prepareReviewHousehold({load:()=>rpc('load_household',{}),hasSharing,
-        add:allowWrite?(product_data,task_data)=>rpc('add_product_with_tasks',{product_data,task_data}):refuse,
-        complete:allowWrite?task_id=>rpc('complete_maintenance',{task_id}):refuse},
-        {id:user.id,role:user.role,email,confirmed:true});
+        add:(product_data,task_data)=>rpc('add_product_with_tasks',{product_data,task_data}),
+        complete:task_id=>rpc('complete_maintenance',{task_id})},identity);
     } finally {
       await request('/auth/v1/logout?scope=local',{},token);
     }
