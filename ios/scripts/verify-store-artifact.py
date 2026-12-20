@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only checks for an already built app; never uploads or enables features."""
-import argparse,datetime,json,pathlib,plistlib,re,runpy,subprocess,urllib.parse
+import argparse,datetime,json,pathlib,plistlib,re,runpy,subprocess
 
 # Share exactly the listing preflight syntax rule; neither check performs DNS
 # resolution or proves page content, redirects, or operational readiness.
@@ -43,20 +43,51 @@ def encryption_dependency_checks(app, runner=subprocess.run):
         errors.append('Encryption dependency inspection failed')
     return errors
 
+# Matches the Web account backend and the dedicated App Review login.
+OUCHI_PROJECT = 'https://hphifiqyypwyxkzfanod.supabase.co'
+
+def purchase_route_checks(info):
+    """Mirror NativeStore's prerequisites without enabling a store or a feature."""
+    errors=[]
+    recovery='OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED'
+    subscriptions='OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED'
+    tips='OUCHI_RELEASE_TIPS_ENABLED'
+    reports='OUCHI_REPORTS_ENABLED'
+    reminders='OUCHI_REMINDER_SETTINGS_ENABLED'
+    for key in (tips,subscriptions,recovery,reports,reminders,'OUCHI_ATTACHMENTS_ENABLED'):
+        if type(info.get(key,False)) is not bool:
+            errors.append(key+' must be a resolved boolean')
+    if (info.get(tips) is True or info.get(subscriptions) is True) and info.get(recovery) is not True:
+        errors.append(recovery+' required for new purchases and the verified entitlement route')
+    if info.get(recovery) is True or info.get('OUCHI_ATTACHMENTS_ENABLED') is True:
+        if info.get('OUCHI_RELEASE_PURCHASE_ENVIRONMENT') != 'Production':
+            errors.append('OUCHI_RELEASE_PURCHASE_ENVIRONMENT must be Production for the public app')
+    for feature,environment in [(reports,'OUCHI_REPORT_ENVIRONMENT'),(reminders,'OUCHI_REMINDER_SETTINGS_ENVIRONMENT')]:
+        if info.get(subscriptions) is True and info.get(feature) is not True:
+            errors.append(feature+' required for the reviewed subscription offer')
+        if info.get(feature) is True and info.get(environment) != 'Production':
+            errors.append(environment+' must be Production for the public app')
+    if info.get('OUCHI_SANDBOX_RESTORE_ENABLED',False) is not False:
+        errors.append('OUCHI_SANDBOX_RESTORE_ENABLED must be off for the public app')
+    return errors
+
 def configuration_checks(info,stage):
     errors=[]
     key=info.get('SUPABASE_PUBLISHABLE_KEY','')
-    url=urllib.parse.urlparse(str(info.get('SUPABASE_URL','')))
-    if not isinstance(key,str) or not key.startswith('sb_publishable_') or not 20<len(key)<=4096 or any(c.isspace() for c in key):
+    url=info.get('SUPABASE_URL')
+    if not isinstance(key,str) or not 20<len(key)<=4096 or not re.fullmatch(r'sb_publishable_[a-zA-Z0-9_-]+',key):
         errors.append('Enabled modern public client key is missing; never use a server key')
-    if url.scheme!='https' or not re.fullmatch(r'[a-z]{20}\.supabase\.co',url.netloc) or url.path not in ('','/'):
+    if not isinstance(url,str) or not re.fullmatch(r'https://[a-z0-9]{20}[.]supabase[.]co/?',url):
         errors.append('Exact HTTPS Supabase project URL is missing')
+    elif stage=='submission' and url.rstrip('/')!=OUCHI_PROJECT:
+        errors.append('SUPABASE_URL must match the Ouchi account and App Review project')
     # Xcode review builds use a string, while fixtures can use a plist boolean.
     # Unresolved build substitutions also cannot establish a shipping build.
     sample=info.get('OUCHI_REVIEW_SAMPLE_DATA',False)
     if sample is not False and sample not in ('','NO','false','0'):
         errors.append('Sample-data review app cannot be submitted')
     if stage=='submission':
+        errors.extend(purchase_route_checks(info))
         if info.get('ITSAppUsesNonExemptEncryption') is not False:
             errors.append('Reviewed Apple OS-only encryption declaration must be a resolved false boolean')
         for page, address in listing["PUBLIC_PAGES"].items():

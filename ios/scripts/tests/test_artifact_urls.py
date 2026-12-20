@@ -9,18 +9,52 @@ spec.loader.exec_module(artifact)
 FIELDS = ("OUCHI_TERMS_URL", "OUCHI_PRIVACY_URL", "OUCHI_SUPPORT_URL")
 
 def valid_info():
-    return {"SUPABASE_URL":"https://" + "a" * 20 + ".supabase.co", "SUPABASE_PUBLISHABLE_KEY":"sb_publishable_" + "synthetic" * 5,
+    return {"SUPABASE_URL":"https://hphifiqyypwyxkzfanod.supabase.co", "SUPABASE_PUBLISHABLE_KEY":"sb_publishable_" + "synthetic" * 5,
             "OUCHI_EXPLICIT_ENROLLMENT_ENABLED":True,
             "OUCHI_CLOSURE_REVIEW_ENABLED":True, "OUCHI_CLOSURE_PROGRESS_ENABLED":True,
             "OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION":"Synthetic timing notice",
             "ITSAppUsesNonExemptEncryption":False, "OUCHI_PUBLIC_POLICIES_REVIEWED": True, **dict(zip(FIELDS, ("https://ouchi-maintenance.vercel.app/"+page for page in ("terms","privacy","support"))))}
 
 def storage():
-    return {"OUCHI_ATTACHMENTS_ENABLED":True, "OUCHI_ATTACHMENT_MAXIMUM_BYTES":104857600,
+    return {"OUCHI_RELEASE_PURCHASE_ENVIRONMENT":"Production", "OUCHI_ATTACHMENTS_ENABLED":True, "OUCHI_ATTACHMENT_MAXIMUM_BYTES":104857600,
             "OUCHI_ATTACHMENT_MAXIMUM_FILES":100, "OUCHI_ATTACHMENT_MAXIMUM_FILE_BYTES":5242880,
             "OUCHI_ATTACHMENT_RETENTION_DESCRIPTION":"Synthetic test only"}
 
+def benefits():
+    return {"OUCHI_REPORTS_ENABLED":True,"OUCHI_REPORT_ENVIRONMENT":"Production",
+            "OUCHI_REMINDER_SETTINGS_ENABLED":True,"OUCHI_REMINDER_SETTINGS_ENVIRONMENT":"Production"}
+
 class ArtifactURLTests(unittest.TestCase):
+    def test_submission_targets_the_same_project_as_the_review_account(self):
+        info=valid_info()
+        url=info["SUPABASE_URL"]
+        self.assertFalse(artifact.configuration_checks({**info,"SUPABASE_URL":url+"/"},"submission"))
+        other="https://abcdefghijklmnopqrst.supabase.co"
+        self.assertFalse(artifact.configuration_checks({**info,"SUPABASE_URL":other},"distribution"))
+        for bad in [other,url+"?x",url+"#",url+";path",url+"//",url+"\n","https://[",None,{}]:
+            with self.subTest(url=bad):
+                self.assertTrue(artifact.configuration_checks({**info,"SUPABASE_URL":bad},"submission"))
+        for bad in ["sb_publishable_$(KEY)","sb_publishable_synthetic?k=bad","sb_publishable_変数の仮設定"]:
+            self.assertTrue(artifact.configuration_checks({**info,"SUPABASE_PUBLISHABLE_KEY":bad},"submission"))
+
+    def test_public_purchase_paths_match_native_requirements(self):
+        info={**valid_info(), **storage(), **benefits(),
+              "OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED":True, "OUCHI_PURCHASE_DISCLOSURES_REVIEWED":True,
+              "OUCHI_SUBSCRIPTION_OFFER_REVIEWED":True, "OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED":True}
+        for field in [*benefits(),"OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED","OUCHI_RELEASE_PURCHASE_ENVIRONMENT"]:
+            for bad in [None,"Sandbox","$(ENV)",False,1]:
+                with self.subTest(field=field,bad=bad):
+                    candidate={**info,field:bad}
+                    if bad is None: del candidate[field]
+                    self.assertEqual(artifact.configuration_checks(candidate,"distribution"),[])
+                    self.assertTrue(any(field in e for e in artifact.configuration_checks(candidate,"submission")))
+        for key in ["OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED","OUCHI_RELEASE_TIPS_ENABLED"]:
+            self.assertTrue(artifact.configuration_checks({**valid_info(),key:"NO"},"submission"))
+        for overrides in [{"OUCHI_SANDBOX_RESTORE_ENABLED":True},
+                          {"OUCHI_RELEASE_TIPS_ENABLED":True,"OUCHI_PURCHASE_DISCLOSURES_REVIEWED":True},
+                          {"OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED":True,"OUCHI_RELEASE_PURCHASE_ENVIRONMENT":"Sandbox"}]:
+            self.assertTrue(artifact.configuration_checks({**valid_info(),**overrides},"submission"))
+
     def test_valid_built_plist_configuration(self):
         info = plistlib.loads(plistlib.dumps(valid_info()))
         self.assertEqual(artifact.configuration_checks(info,"submission"), [])
@@ -68,13 +102,14 @@ class ArtifactURLTests(unittest.TestCase):
 
     def test_tip_and_subscription_disclosures_are_independent(self):
         tips = {**valid_info(), "OUCHI_RELEASE_TIPS_ENABLED": True,
+                "OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED":True,"OUCHI_RELEASE_PURCHASE_ENVIRONMENT":"Production",
                 "OUCHI_PURCHASE_DISCLOSURES_REVIEWED": True}
         self.assertEqual(artifact.configuration_checks(tips, "submission"), [])
         errors = artifact.configuration_checks({**tips, "OUCHI_PURCHASE_DISCLOSURES_REVIEWED": False}, "submission")
         self.assertEqual(len(errors), 1)
         self.assertIn("OUCHI_PURCHASE_DISCLOSURES_REVIEWED", errors[0])
         for with_tips in (False, True):
-            subscriptions = {**tips, **storage(), "OUCHI_RELEASE_TIPS_ENABLED": with_tips,
+            subscriptions = {**tips, **storage(), **benefits(), "OUCHI_RELEASE_TIPS_ENABLED": with_tips,
                              "OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED": True}
             errors = artifact.configuration_checks(subscriptions, "submission")
             self.assertEqual(len(errors), 1)

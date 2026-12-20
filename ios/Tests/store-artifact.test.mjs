@@ -55,7 +55,7 @@ assert check({**profile,'CreationDate':before.replace(tzinfo=None),'ExpirationDa
 print('passed')`).trim(),'passed');
 });
 test('distribution proof never stands in for reviewed public policies or purchase/storage disclosures',()=>{
- assert.equal(run(`valid.update(OUCHI_EXPLICIT_ENROLLMENT_ENABLED=True,OUCHI_CLOSURE_REVIEW_ENABLED=True,OUCHI_CLOSURE_PROGRESS_ENABLED=True,OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION='Synthetic timing notice')
+ assert.equal(run(`valid.update(SUPABASE_URL=m.OUCHI_PROJECT,OUCHI_RELEASE_PURCHASE_ENVIRONMENT='Production',OUCHI_EXPLICIT_ENROLLMENT_ENABLED=True,OUCHI_CLOSURE_REVIEW_ENABLED=True,OUCHI_CLOSURE_PROGRESS_ENABLED=True,OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION='Synthetic timing notice')
 assert len(m.configuration_checks(valid,'submission'))==4
 ready={**valid,'OUCHI_PUBLIC_POLICIES_REVIEWED':True,**{'OUCHI_'+page.upper()+'_URL':'https://ouchi-maintenance.vercel.app/'+page for page in ['terms','privacy','support']}}
 assert m.configuration_checks(ready,'submission')==[]
