@@ -90,3 +90,13 @@ test('the same publication date controls the pages and account links at midnight
   assert.deepEqual(availability(ready,{VERCEL:'1'},at),{published:true,visible:true});
   assert.equal(availability({...ready,revision:'2026-02-31'}, {},at).visible,false);
 });
+
+test('current Web erasure, future retirement and optional features are not conflated',()=>{
+  for(const doc of [policy.terms,policy.privacy]){
+    const section=title=>doc.sections.find(s=>s[0]===title).join('');
+    const limit=section('現在の提供範囲');
+    for(const phrase of ['有料プラン','応援チップ','写真・保証書','退会申請','提供していません']) assert.ok(limit.includes(phrase));
+    const erasure=section('Web版のクラウド記録の削除');
+    for(const phrase of ['一括削除はできません','退出した住まい','退会ではありません','共通ログインと端末内の記録は残ります']) assert.ok(erasure.includes(phrase));
+  }
+});

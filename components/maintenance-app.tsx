@@ -17,7 +17,7 @@ import { addDays, daysUntil, dueLabel, formatLong, formatShort, today } from "@/
 import { createSeedData } from "@/lib/seed";
 import { getSupabase } from "@/lib/supabase";
 import { loadCloud, saveProduct, saveTask, finishTask, updateProduct, updateTask, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
-import { CloudAccount } from "./cloud-account";
+import { CloudAccount, sharedHomeProtected } from "./cloud-account";
 import { ManualLookupControls } from "./manual-lookup-controls";
 import { HomeControls } from "./home-controls";
 import { selectHome } from "@/lib/homes";
@@ -26,6 +26,7 @@ import { CloudImportControls } from "./cloud-import-controls";
 import { InstallControls } from "./install-controls";
 import { BackupControls } from "./backup-controls";
 import { validateData } from "@/lib/backup";
+import { lookupRequest, validLookupModel } from "@/lib/lookup-request";
 import { lookupModel, officialSearchLinks, supportedModels, type ProductCandidate } from "@/lib/product-lookup";
 import { suggestions } from "@/lib/suggestions";
 import type { AppData, MaintenanceKind, MaintenanceTask, Product, SourceKind, Home as HomeRecord } from "@/lib/types";
@@ -136,6 +137,9 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       if (generation.current === currentGeneration) { setModal(null); setEditProduct(null); setEditTask(null); setToast(message); }
     } catch (cause) {
       if (generation.current === currentGeneration) {
+        if (cloudUser && sharedHomeProtected(cause)) {
+          setToast("家族が参加中のため、この住まいは削除できません。"); return;
+        }
         if (cause instanceof Error && cause.message === "このバックアップはすでに復元されています。") {
           setToast(cause.message); return;
         }
@@ -182,7 +186,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
     void commitChange({ ...data, homes: data.homes.map(h => h.id === currentHome.id ? { ...h, name, kind } : h) }, () => updateHome(currentHome.id, name, kind), "住まいを更新しました");
   };
   const deleteHome = () => {
-    if (data.homes.length < 2 || !window.confirm(`「${currentHome.name}」の製品・お手入れ・履歴をすべて削除しますか？共有している家族の記録も削除されます。`)) return;
+    if (data.homes.length < 2 || !window.confirm(`「${currentHome.name}」の製品・お手入れ・履歴をすべて削除しますか？${cloudUser ? "家族が参加中の住まいは削除できません。" : ""}元に戻せません。`)) return;
     const ids = new Set(view.products.map(p => p.id));
     void commitChange({ ...data, homes: data.homes.filter(h => h.id !== currentHome.id), products: data.products.filter(p => !ids.has(p.id)), tasks: data.tasks.filter(t => !ids.has(t.productId)), history: data.history.filter(h => !ids.has(h.productId)) }, () => removeHome(currentHome.id), "住まいを削除しました");
   };
@@ -348,7 +352,7 @@ function LookupModal({ onClose, onSelect }: { onClose: () => void; onSelect: (ca
   const [results, setResults] = useState<ProductCandidate[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  return <ModalShell title="品番から調べる" description={`SHARP・Panasonicの空気清浄機、SHARP・象印の加湿器、Panasonicの洗濯機とダイキンAN系エアコンを公式情報から照合します。すぐにお手入れを提案できる品番：${supportedModels.join("、")}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if(searching)return; setSearching(true);setSearchError("");setResults(null);try{const known=lookupModel(model);if(known.length){setResults(known);return;}const response=await fetch(`/api/product-lookup?model=${encodeURIComponent(model)}`);const body=await response.json();if(!response.ok)throw new Error();setResults(body.candidates);}catch{setSearchError("公式情報を取得できませんでした。通信状態を確認し、もう一度お試しください。");}finally{setSearching(false);} }} className="form-grid"><label className="wide"><span>品番</span><input required disabled={searching} value={model} onChange={(e) => { setModel(e.target.value); setResults(null); }} placeholder="例：KI-RX75" /></label><button className="primary-button" disabled={searching}>{searching ? "公式情報を確認中…" : "候補を探す"}</button></form>{searchError && <p role="alert">{searchError}</p>}{results?.length === 0 && <div><p role="status">確認済みの候補がありません。メーカーの公式サイトで品番と説明書を確認してください。検索結果からの自動登録には未対応です。</p>{officialSearchLinks(model).map(link => <p key={link.maker}><a href={link.url} target="_blank" rel="noreferrer">{link.maker}の公式情報を検索</a></p>)}</div>}{results?.map((value) => <div className="settings-group" key={value.modelNumber}><h3>{value.maker} {value.modelNumber}</h3><p>{value.name}</p>{value.lookupNote && <p>{value.lookupNote}</p>}<a href={value.productUrl} target="_blank" rel="noreferrer">{value.productLinkLabel ?? (value.lookupNote ? "公式説明書一覧" : "公式製品ページ")}</a> ・ <a href={value.manualUrl} target="_blank" rel="noreferrer">{value.manualLinkLabel ?? (value.lookupNote ? "品番別の説明書を探す" : "取扱説明書")}</a><p>本体の品番と一致することを確認してください。</p><button className="primary-button" onClick={() => onSelect(value)}>この製品を選ぶ</button></div>)}<ManualLookupControls key={`${model}:${results?.[0]?.discoveredManualUrl ?? ""}`} model={model} initialUrl={results?.[0]?.discoveredManualUrl} onSelect={onSelect} /><button className="text-button" onClick={onClose}>手入力に戻る</button></ModalShell>;
+  return <ModalShell title="品番から調べる" description={`SHARP・Panasonicの空気清浄機、SHARP・象印の加湿器、Panasonicの洗濯機とダイキンAN系エアコンを公式情報から照合します。すぐにお手入れを提案できる品番：${supportedModels.join("、")}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if(searching)return; setSearching(true);setSearchError("");setResults(null);try{if(!validLookupModel(model)){setSearchError("品番を確認してください。末尾の色記号も入力できます（例：ADW-L40B(W)）。");return;}const known=lookupModel(model);if(known.length){setResults(known);return;}const response=await lookupRequest(model);const body=await response.json();if(!response.ok)throw new Error();setResults(body.candidates);}catch{setSearchError("公式情報を取得できませんでした。通信状態を確認し、もう一度お試しください。");}finally{setSearching(false);} }} className="form-grid"><label className="wide"><span>品番</span><input required disabled={searching} value={model} onChange={(e) => { setModel(e.target.value); setResults(null); }} placeholder="例：KI-RX75" /></label><button className="primary-button" disabled={searching}>{searching ? "公式情報を確認中…" : "候補を探す"}</button></form>{searchError && <p role="alert">{searchError}</p>}{results?.length === 0 && <div><p role="status">確認済みの候補がありません。メーカーの公式サイトで品番と説明書を確認してください。{officialSearchLinks(model).length>0&&"下のリンクを開くと、Googleに品番を送ってメーカーの公式サイトを検索します。"}検索結果からの自動登録には未対応です。</p>{officialSearchLinks(model).map(link => <p key={link.maker}><a href={link.url} target="_blank" rel="noreferrer">{link.maker}の公式情報をGoogleで検索</a></p>)}</div>}{results?.map((value) => <div className="settings-group" key={value.modelNumber}><h3>{value.maker} {value.modelNumber}</h3><p>{value.name}</p>{value.lookupNote && <p>{value.lookupNote}</p>}<a href={value.productUrl} target="_blank" rel="noreferrer">{value.productLinkLabel ?? (value.lookupNote ? "公式説明書一覧" : "公式製品ページ")}</a> ・ <a href={value.manualUrl} target="_blank" rel="noreferrer">{value.manualLinkLabel ?? (value.lookupNote ? "品番別の説明書を探す" : "取扱説明書")}</a><p>本体の品番と一致することを確認してください。</p><button className="primary-button" onClick={() => onSelect(value)}>この製品を選ぶ</button></div>)}<ManualLookupControls key={`${model}:${results?.[0]?.discoveredManualUrl ?? ""}`} model={model} initialUrl={results?.[0]?.discoveredManualUrl} onSelect={onSelect} /><button className="text-button" onClick={onClose}>手入力に戻る</button></ModalShell>;
 }
 function EmptyState({ icon, title, text, action, onAction }: { icon: React.ReactNode; title: string; text: string; action: string; onAction: () => void }) { return <div className="empty-state"><span>{icon}</span><h3>{title}</h3><p>{text}</p><button className="primary-button" onClick={onAction}>{action}</button></div>; }
 

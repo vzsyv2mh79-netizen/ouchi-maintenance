@@ -29,6 +29,11 @@ export default function SupportPage() {
       <h2 id="export">記録を手元に残す</h2>
       <p style={paragraph}>設定から記録を書き出せます。保存したファイルは利用者自身で管理してください。ほかのアプリで読み込めるかどうかは、そのアプリの対応形式によって異なります。</p>
     </section>
+    <section style={section} aria-labelledby="cloud-records">
+      <h2 id="cloud-records">Web版でクラウド記録を削除するとき</h2>
+      <p style={paragraph}>「設定」の「クラウド保存」から一括削除すると、自分が所有する住まいと記録は消え、他の人の住まいからは退出します。退出先の記録は残ります。削除は取り消せません。</p>
+      <p style={paragraph}>所有する住まいに家族が参加中の場合は、住まいの削除も一括削除もできません。共通ログインや端末内の記録は一括削除の対象外です。退会や個人情報の削除については、<a href="#contact">問い合わせ先</a>にご相談ください。</p>
+    </section>
     <section style={section} aria-labelledby="purchases">
       <h2 id="purchases">Appleの定期購入を確認するとき</h2>
       <p style={paragraph}>Appleで購入した定期購入の確認・解約は、<a href="https://apps.apple.com/account/subscriptions">Appleのサブスクリプション管理画面</a>で行えます。アプリの削除や退会だけでは、定期購入は解約されません。</p>
