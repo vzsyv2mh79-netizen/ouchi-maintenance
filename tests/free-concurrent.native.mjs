@@ -25,6 +25,11 @@ async function login(client,sub,session_id) {
 try {
  await seedHomeHandoffFullSchemaFixture({completeCatalog:true,databaseFactory:async()=>db});
  await db.exec('reset role');
+ // Snapshot the functions from this disposable database, not from a stale migration.
+ const original=async()=> (await db.query(
+  "select pg_get_functiondef('public.load_household()'::regprocedure) as read, pg_get_functiondef('public.complete_maintenance(uuid)'::regprocedure) as finish"
+ )).rows[0];
+ const previous=await original();
  await db.exec(readFileSync('supabase/candidates/free-family-care.sql','utf8'));
  await db.exec('update public.maintenance_history set "completedAt"=current_date-5');
  await login(a,owner,os);await login(b,recipient,rs);
@@ -63,4 +68,33 @@ try {
   console.log('PASS concurrent retries reverse exactly one receipt');
  }finally{await retry.end()}
  assert.equal(before.history.length,1);
+
+ // Roll the public API back with a live receipt. Keep the protective triggers,
+ // policies and private records, and close both the wrapper and helper paths.
+ await finish(b);
+ const live=await read(b);
+ const entry=live.history[0].id;
+ assert.equal(live.history[0].activity.canUndo,true);
+ const receipts=()=>db.query('select * from maintenance_private.care_actions order by history_id').then(r=>r.rows);
+ const saved=await receipts();
+ assert.ok(saved.some(x=>x.history_id===entry));
+ await db.exec('begin');
+ await db.exec(previous.read);
+ await db.exec(previous.finish);
+ await db.exec('revoke execute on function public.undo_maintenance_completion(uuid), maintenance_private.record_care(uuid), maintenance_private.reverse_care(uuid) from authenticated');
+ await db.exec('commit');
+ assert.deepEqual(await original(),previous);
+ const older=await read(b);
+ assert.deepEqual(older.tasks,live.tasks);
+ const stripped=live.history.map(h=>{const copy={...h};delete copy.activity;return copy});
+ assert.deepEqual(older.history,stripped);
+ await assert.rejects(undo(b,entry),{code:'42501'});
+ await assert.rejects(b.query('select maintenance_private.reverse_care($1)',[entry]),{code:'42501'});
+ await assert.rejects(b.query('select maintenance_private.record_care($1)',[request]),{code:'42501'});
+ assert.equal((await a.query('delete from public.maintenance_history where id=$1',[entry])).rowCount,0);
+ await finish(a); // old client retries the same completion
+ assert.deepEqual(await receipts(),saved);
+ assert.deepEqual((await read(b)).tasks,older.tasks);
+ assert.deepEqual((await read(b)).history,older.history);
+ console.log('PASS legacy API rollback retains history, task state, receipts and direct-write protection');
 }finally{await Promise.all([a.end(),b.end(),db.end()])}

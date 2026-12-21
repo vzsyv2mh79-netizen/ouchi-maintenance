@@ -23,6 +23,55 @@ final class HouseholdAPITests: XCTestCase {
                        ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"])
     }
 
+    func testReviewTipTransportIsIsolatedFromSalesAndRestore() async throws {
+        let account = UUID()
+        let api = BillingAPI.reviewTips { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://ouchi-maintenance.vercel.app/api/billing/review-tips")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+            let response: Data
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: request.httpBody!), ["signedTransaction": "proof"])
+                response = Data(#"{"environment":"Sandbox","saved":true,"reviewTip":true}"#.utf8)
+            } else {
+                XCTAssertEqual(request.httpMethod, "GET")
+                response = try JSONSerialization.data(withJSONObject: ["plan":"free","environment":"Sandbox",
+                    "salesEnabled":false, "reviewTipsEnabled":true, "purchaseAccountToken":account.uuidString])
+            }
+            return (response, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let rights = try await api.entitlement(token: "synthetic")
+        XCTAssertTrue(rights.canOffer(subscription: false, in: .sandbox))
+        XCTAssertFalse(rights.canOffer(subscription: true, in: .sandbox))
+        XCTAssertFalse(rights.canOffer(subscription: false, in: .production))
+        try await api.submit(signedTransaction: "proof", token: "synthetic")
+        do { _ = try await api.requestRecovery(token: "synthetic"); XCTFail() }
+        catch { XCTAssertEqual(error as? CloudError, .invalidInput) }
+    }
+
+    func testReviewTipsRejectWrongEnvironmentAndOrdinaryAcknowledgments() async throws {
+        for patch: [String: Any] in [["environment":"Production"],["plan":"premium"],["reviewTipsEnabled":false],
+                                   ["salesEnabled":true],["tipSalesEnabled":true],["purchaseAccountToken":NSNull()]] {
+            var json: [String: Any] = ["plan":"free", "environment":"Sandbox", "salesEnabled":false,
+                                       "reviewTipsEnabled":true,"purchaseAccountToken":UUID().uuidString]
+            json.merge(patch) { _, value in value }
+            let data = try JSONSerialization.data(withJSONObject: json)
+            let api = BillingAPI.reviewTips { request in
+                (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do { _ = try await api.entitlement(token: "synthetic"); XCTFail() }
+            catch { XCTAssertEqual(error as? CloudError, .malformedResponse) }
+        }
+        for payload in [#"{"saved":true,"environment":"Production","reviewTip":true}"#,
+                        #"{"saved":true,"environment":"Sandbox"}"#,
+                        #"{"saved":false,"environment":"Sandbox","reviewTip":true}"#] {
+            let api = BillingAPI.reviewTips { request in
+                (Data(payload.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do { try await api.submit(signedTransaction: "proof", token: "synthetic"); XCTFail() }
+            catch { XCTAssertEqual(error as? CloudError, .malformedResponse) }
+        }
+    }
+
     func testScannerOnlyOffersPlausibleModelTokens() {
         XCTAssertEqual(ProductLookup.scannedModels("品番：ＫＩ － ＲＸ７５ ki-rx75"), ["KI-RX75"])
         XCTAssertEqual(ProductLookup.scannedModels("ADW-L40B(W) / VC-CLW33(C)"), ["ADW-L40B(W)", "VC-CLW33(C)"])

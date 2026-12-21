@@ -15,7 +15,7 @@ struct ReleaseTipPurchaseSection: View {
     var body: some View {
         Section("開発を応援する") {
             Text("任意の一回払いです。機能の追加特典はなく、サブスクや自動更新にはなりません。応援しなくても無料の機能は使えます。")
-            if store.releasePurchaseEnvironment == .sandbox {
+            if store.currentPurchaseEnvironment == .sandbox {
                 Text("購入のテスト環境です。実際の請求はありません。")
             }
             if store.busy && tips.isEmpty {

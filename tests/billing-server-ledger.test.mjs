@@ -188,3 +188,39 @@ test('only the reviewed production ledger can opt in to tips, independently of p
   }
  }
 });
+
+test('review tip verifier is off by default, Sandbox only, and cannot authorize real purchases',async()=>{
+ const settings={
+  BILLING_MODE:'production',BILLING_ACCOUNT_BINDING_MODE:'epoch',BILLING_STORAGE_MODE:'verified-ledger',
+  VERCEL_ENV:'production',BILLING_PRODUCTION_VERIFICATION_ENABLED:'true',APPLE_APP_ID:'6823150600',
+  APPLE_BUNDLE_ID:'jp.ouchi.maintenance',APPLE_ROOT_CERTIFICATES_BASE64:'YWJj',
+  NEXT_PUBLIC_SUPABASE_URL:'https://example.invalid',SUPABASE_SERVICE_ROLE_KEY:'synthetic',
+  OUCHI_REVIEW_TIPS_ENABLED:'true',OUCHI_TIP_SALES_ENABLED:'false'
+ };
+ const previous=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]));
+ try{
+  Object.assign(process.env,settings);
+  const config=server.reviewTipConfiguration();
+  assert.equal(config.environment,'Sandbox');
+  const verifier=server.billingVerifier({...config,certificates:[]});
+  assert.equal(verifier.environment,'Sandbox');
+  assert.equal(verifier.enableOnlineChecks,true);
+  assert.equal(server.billingConfiguration().environment,'Production');
+  assert.equal(server.tipSalesEnabled(server.billingConfiguration()),false);
+  await assert.rejects(()=>server.verifyBillingTransaction('e30.e30.c2ln',{...config,certificates:[]}));
+  process.env.OUCHI_TIP_SALES_ENABLED='true';
+  assert.equal(server.tipSalesEnabled(config),false);
+  delete process.env.OUCHI_REVIEW_TIPS_ENABLED;
+  assert.equal(server.reviewTipConfiguration(),null);
+  for(const change of [{VERCEL_ENV:'preview'},{VERCEL_ENV:'development',BILLING_MODE:'sandbox'},
+    {BILLING_PRODUCTION_VERIFICATION_ENABLED:'false'},{BILLING_STORAGE_MODE:'sandbox-legacy'},
+    {APPLE_BUNDLE_ID:'another.app'},{APPLE_APP_ID:'999'},{OUCHI_REVIEW_TIPS_ENABLED:'1'}]){
+   Object.assign(process.env,settings,change);
+   assert.equal(server.reviewTipConfiguration(),null);
+  }
+ }finally{
+  for(const [key,value] of Object.entries(previous)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});

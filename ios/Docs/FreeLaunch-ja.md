@@ -8,10 +8,16 @@
 - 初期設定では販売停止。公開規約と問い合わせ先、購入データの保持・退会時の処理、本人と取引の紐付け、署名検証、重複処理と返金を確認する。アプリの有効化と別に、認証後の本番台帳でのみ OUCHI_TIP_SALES_ENABLED が true のときにチップを許可する。一般販売用の salesEnabled は false を保つ。サーバーからの許可がない場合に購入画面へ進まないことを確認する。
 - Macでは ios/Testing/create-local-storekit-project.py で生成するローカル専用の署名付きホストでテストする。Apple Sandboxと実機での検証は別途必要。特に審査版とTestFlightでのSandbox取引の検証経路は本番台帳と分け、環境不一致の取引を本番に保存しない。提出前に有料アプリ契約、価格・日本での配信設定、商品ごとの審査画像と説明を確認し、[初回の3商品をアプリと同時に提出する](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-in-app-purchase/)。
 
+### TestFlight・App Review と一般販売の切り分け
+
+- [Appleの審査手順](https://developer.apple.com/help/app-review/before-submitting-for-review/configure-in-app-purchases/) と [TestFlightのテスト環境](https://developer.apple.com/documentation/storekit/testing-at-all-stages-of-development-with-xcode-and-the-sandbox) に従い、提出用アプリの接続先は本番のままにする。チップのみの設定で [AppTransaction.shared](https://developer.apple.com/documentation/storekit/apptransaction/shared) の検証が成功し、対象アプリと環境が一致した場合だけ購入へ進む。確認に失敗しても通常の家電操作を続けられることを確認する。
+- 両方とも初期値は無効。審査用はサーバーの `OUCHI_REVIEW_TIPS_ENABLED` のみを明示的に許可し、`OUCHI_TIP_SALES_ENABLED` は無効にしたまま検証できる。前者では、AppleのSandbox署名・消費型3商品・現在の利用登録を `/api/billing/review-tips` で確認する。一般販売のAPIからこの経路への自動再試行はしない。台帳は同一DB内で環境と取引IDを組み合わせて区別する。どちらも有料機能を付与しない。
+- 審査用の画面にはテスト環境と表示されること、保留中に再購入を促さないこと、保存応答が途切れても同じアカウントで再照会できることを確認する。実際のSandbox購入、返金、サーバー通知の到達と台帳反映は別途検証する。停止時は新規販売と未完了取引の照合を区別する。審査用スイッチを切ると照会と保存の両方が止まるため、未処理のテスト取引を先に確認する。
+
 ## 変更を確認する
 
 1. Nodeで `node --test tests/free-*.test.mjs ios/Tests/store-artifact.test.mjs` を実行する。隔離した合成ユーザーで本人以外の取り消し拒否、同日重複、後続の編集、期限切れ、退出・管理引き継ぎ、親項目の削除を確認する。既存の履歴やバックアップから完了者を推測しない。
-2. Macで `python3 scripts/test-free-care.py --postgres-bin /path/to/postgres/bin` を実行する。空の一時クラスタを作り、TCP接続を無効にした状態で、同時完了、編集中の取り消し、取り消しの二重送信を試す。既存DBには接続しない。
+2. Macで `python3 scripts/test-free-care.py --postgres-bin /path/to/postgres/bin` を実行する。空の一時クラスタを作り、TCP接続を無効にした状態で、同時完了、編集中の取り消し、取り消しの二重送信を試す。続けて変更直前の読み込み・完了関数を復元し、取り消しと非公開の書き込み関数を閉じる。旧版での再送後も予定・履歴が変わらず、直接削除の保護が続くことを確認する。既存DBには接続しない。
 3. `swift test --package-path ios` とローカル通知のテストを実行する。通知を延期し、アプリ再起動後も維持すること、再読み込みで期限や完了が変わると解除されること、解除・アカウント変更で混在しないことを確認する。
 4. 実機でカメラの許可、拒否、手入力、候補の訂正と明示検索を確認する。家族の2端末で完了後に再読み込みし、登録済みの予定と通知を照合する。通信できない場合に他端末の完了を即時反映することはできない。
 5. 最終の署名済みアプリに `python3 ios/scripts/verify-store-artifact.py --stage submission --tips-only --team TEAM_ID --app /path/to/OuchiMaintenance.app` を実行する。無料版の設定と署名、登録・退会、ポリシー、データ申告の各検査がすべて必要。サンプル版の画像は提出に使わない。

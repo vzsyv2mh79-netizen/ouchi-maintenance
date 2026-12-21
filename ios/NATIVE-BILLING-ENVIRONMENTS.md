@@ -1,6 +1,19 @@
 # Native billing environment preparation
 
-Updated 2026-10-11. This change prepares production code paths; it does not activate sales.
+## Japan 1.0 — free features and optional tips (2026-12-21)
+
+See [the launch checklist](Docs/FreeLaunch-ja.md). Subscriptions and attachment sales are out of scope. The release uses the production origin. For a tips-only build, a verified StoreKit app transaction selects the environment. Verification failure cannot switch the app to a different verifier.
+
+| Signed environment | Endpoints | Server opt-in |
+| --- | --- | --- |
+| Sandbox (TestFlight or App Review) | GET and POST /api/billing/review-tips | `OUCHI_REVIEW_TIPS_ENABLED` |
+| Production | /api/billing/entitlement and /api/billing/transactions | `OUCHI_TIP_SALES_ENABLED` for new offers |
+
+Both switches default to off. Both require the production deployment and verified ledger configuration with current registration binding. The review endpoint accepts only signed Sandbox tips for the current registration. It returns a free plan and a review-specific acknowledgement. It never enables production offers. Never select the verifier from request data. Ledger records are scoped by environment, including when a transaction identifier exists in both. Local test results do not establish Apple Sandbox delivery.
+
+## Historical development notes (2026-10-11)
+
+The following notes describe the earlier development configuration and subscription prototype.
 
 BillingAPI and PurchaseManager default to Sandbox. Production must be explicitly selected in both adapters by a future approved release configuration; the current NativeStore still constructs defaults and only binds development billing through the existing debug gate. No environment setting, backend configuration, paid infrastructure or production UI has been enabled.
 
