@@ -747,7 +747,13 @@ private struct TaskEditor: View {
     @State private var name = ""
     @State private var kind = "掃除"
     @State private var interval = "30"
-    @State private var due = ""
+    @State private var selectedDate: Date?
+    @State private var referenceDate = Date()
+    private var dueDate: Date? {
+        // Never silently replace an unreadable saved date with a new schedule.
+        if initial != nil && selectedDate == nil { return nil }
+        return CareSchedule.dueDate(interval: Int(interval) ?? 0, selected: selectedDate, now: referenceDate)
+    }
     @State private var loaded = false
     @State private var deleting = false
     var body: some View {
@@ -756,8 +762,23 @@ private struct TaskEditor: View {
                 TextField("お手入れ名", text: $name)
                 Picker("種類", selection: $kind) { ForEach(RecordRules.kinds, id: \.self) { Text($0) } }
                 TextField("周期（日）", text: $interval).keyboardType(.numberPad)
-                TextField("次回予定（YYYY-MM-DD）", text: $due)
-                Text("周期を変更しても次回予定は自動では変わりません。予定日も確認してください。").font(.caption)
+                if !(1...3650).contains(Int(interval) ?? 0) {
+                    Text("周期は1〜3650日で入力してください。").font(.caption)
+                } else {
+                    DatePicker(initial == nil ? "初回予定" : "次回予定", selection: Binding(
+                        get: { dueDate ?? referenceDate },
+                        set: { selectedDate = $0 }
+                    ), displayedComponents: .date)
+                    .environment(\.calendar, CareSchedule.calendar)
+                    .environment(\.timeZone, CareSchedule.calendar.timeZone)
+                    if initial != nil {
+                        Text(selectedDate == nil ? "予定日を選んでください。" : "周期を変えても、登録済みの予定日は変わりません。").font(.caption)
+                    } else if selectedDate != nil {
+                        Button("周期から初回予定を計算し直す") { selectedDate = nil; referenceDate = Date() }
+                    } else {
+                        Text("今日から周期の日数を足した日です。初回だけ別の日にも変更できます。").font(.caption)
+                    }
+                }
             }
             Section("情報の根拠") {
                 Text(initial?.sourceKind ?? "ユーザー設定")
@@ -767,15 +788,16 @@ private struct TaskEditor: View {
                 Text("編集した項目はユーザー設定として保存します。元の情報はリンクと注記に保持します。").font(.caption)
             }
             Button(store.busy ? "保存中…" : "保存") {
+                guard let dueDate else { return }
                 let changed = initial == nil || name != initial?.name || kind != initial?.kind || Int(interval) != initial?.intervalDays
                 let value = CareTask(id: initial?.id ?? recordID, productId: productID,
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind, intervalDays: Int(interval) ?? 0,
-                    lastCompletedAt: initial?.lastCompletedAt, nextDueAt: due,
+                    lastCompletedAt: initial?.lastCompletedAt, nextDueAt: CareSchedule.day(dueDate),
                     sourceKind: changed ? "ユーザー設定" : (initial?.sourceKind ?? "ユーザー設定"),
                     sourceUrl: initial?.sourceUrl, sourceNote: initial?.sourceNote,
                     sourceFrequency: changed ? nil : initial?.sourceFrequency)
                 Task { if await store.saveTask(value, creating: initial == nil) { dismiss() } }
-            }.disabled(store.busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !((1...3650).contains(Int(interval) ?? 0)))
+            }.disabled(store.busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || dueDate == nil)
             if initial != nil {
                 Section { Button("お手入れ項目を削除", role: .destructive) { deleting = true }.disabled(store.busy) }
             }
@@ -786,12 +808,14 @@ private struct TaskEditor: View {
          .interactiveDismissDisabled(store.busy)
          .onAppear {
              guard !loaded else { return }; loaded = true
-             if let initial { name = initial.name; kind = initial.kind; interval = String(initial.intervalDays); due = initial.nextDueAt }
-             else {
-                 var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-                 let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = calendar; f.timeZone = calendar.timeZone; f.dateFormat = "yyyy-MM-dd"
-                 due = f.string(from: calendar.date(byAdding: .day, value: 30, to: Date())!)
+             referenceDate = Date()
+             if let initial {
+                 name = initial.name; kind = initial.kind; interval = String(initial.intervalDays)
+                 selectedDate = CareSchedule.parse(initial.nextDueAt)
              }
+         }
+         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+             referenceDate = Date()
          }
     }
 }
@@ -1038,7 +1062,7 @@ private struct HomeEditor: View {
                     Button("この住まいを削除", role: .destructive) { confirmDelete = true }
                         .disabled(store.busy)
                 } footer: {
-                    Text("製品・お手入れ・履歴と家族の共有も削除されます。必要な記録は設定から書き出しておいてください。")
+                    Text("家族が参加中の住まいは削除できません。必要な記録は先に設定から書き出してください。")
                 }
             }
         }.confirmationDialog("この住まいを削除しますか？", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -1048,7 +1072,7 @@ private struct HomeEditor: View {
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("製品・お手入れ・完了履歴が削除され、共有している家族も見られなくなります。この操作は取り消せません。")
+            Text("家族が参加中の住まいは削除できません。削除すると、この住まいの製品・お手入れ・完了履歴も消えます。元に戻せません。")
         }.navigationTitle(initial == nil ? "住まいを追加" : "住まいを編集")
          .onAppear { if !loaded { loaded = true; name = initial?.name ?? ""; kind = initial?.kind ?? "home" } }
          .interactiveDismissDisabled(store.busy)

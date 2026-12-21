@@ -84,8 +84,16 @@ public struct HouseholdAPI: Sendable {
         }
         if method != "GET" { request.httpBody = body }
         let (data, response) = try await transport(request)
+        let deletingHome = method == "DELETE" && path == "rest/v1/homes"
+        if deletingHome && response.url != request.url { throw CloudError.malformedResponse }
         guard (200..<300).contains(response.statusCode) else {
             if response.statusCode == 401 { throw CloudError.authenticationRequired }
+            // Only the home DELETE trigger can establish that family protection stopped this request.
+            if deletingHome, response.statusCode == 400, data.count <= 4096,
+               let refusal = try? JSONDecoder().decode(HomeRefusal.self, from: data),
+               refusal.code == "P0001", refusal.message == "Family handoff required" {
+                throw HomeDeletionError.familyStillParticipating
+            }
             // Never expose Auth error bodies, tokens or request credentials in UI logs.
             throw CloudError.rejected(response.statusCode)
         }
@@ -197,6 +205,8 @@ public struct HouseholdAPI: Sendable {
         guard rows.count == 1, UUID(uuidString: rows[0].id) == uuid else { throw CloudError.unavailable }
     }
 
+    private struct HomeRefusal: Decodable { let code: String; let message: String }
+    public enum HomeDeletionError: Error, Equatable { case familyStillParticipating }
     public enum DeletableRecord: String, Sendable { case product = "products", task = "maintenance_tasks", home = "homes" }
     public func deleteRecord(_ record: DeletableRecord, id: String, token: String) async throws {
         guard let uuid = UUID(uuidString: id) else { throw CloudError.invalidInput }

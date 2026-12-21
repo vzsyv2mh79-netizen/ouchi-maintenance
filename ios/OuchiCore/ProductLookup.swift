@@ -9,12 +9,9 @@ public struct MaintenanceSuggestion: Codable, Sendable {
     public let frequency: String
     public let conditions: String
     public func task(productID: String, now: Date = Date()) throws -> CareTask {
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-        let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX")
-        format.calendar = calendar; format.timeZone = calendar.timeZone; format.dateFormat = "yyyy-MM-dd"
-        guard let next = calendar.date(byAdding: .day, value: intervalDays, to: now) else { throw CloudError.invalidInput }
+        guard let next = CareSchedule.dueDate(interval: intervalDays, selected: nil, now: now) else { throw CloudError.invalidInput }
         let value = CareTask(id: UUID().uuidString.lowercased(), productId: productID, name: name, kind: kind,
-            intervalDays: intervalDays, lastCompletedAt: nil, nextDueAt: format.string(from: next), sourceKind: sourceKind,
+            intervalDays: intervalDays, lastCompletedAt: nil, nextDueAt: CareSchedule.day(next), sourceKind: sourceKind,
             sourceUrl: sourceUrl, sourceNote: conditions, sourceFrequency: frequency)
         try value.validate()
         return value

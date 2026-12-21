@@ -12,6 +12,35 @@ public enum RecordRules {
         return f.string(from: date) == value
     }
 }
+/// Civil dates in the same time zone as completion and reminders.
+public enum CareSchedule {
+    public static var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        return value
+    }
+    private static var formatter: DateFormatter {
+        let value = DateFormatter()
+        value.locale = Locale(identifier: "en_US_POSIX")
+        value.calendar = calendar
+        value.timeZone = calendar.timeZone
+        value.dateFormat = "yyyy-MM-dd"
+        value.isLenient = false
+        return value
+    }
+    public static func parse(_ day: String) -> Date? {
+        guard RecordRules.date(day) else { return nil }
+        return formatter.date(from: day)
+    }
+    public static func day(_ date: Date) -> String { formatter.string(from: date) }
+
+    /// An explicit first date or an existing schedule takes precedence over the interval.
+    public static func dueDate(interval: Int, selected: Date?, now: Date) -> Date? {
+        guard (1...3650).contains(interval) else { return nil }
+        return selected ?? calendar.date(byAdding: .day, value: interval, to: now)
+    }
+}
+
 extension Appliance {
     public func validate() throws {
         guard UUID(uuidString: id) != nil, UUID(uuidString: homeId) != nil,

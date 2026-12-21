@@ -2462,6 +2462,12 @@ struct FormalChannelSelection {
             remindersEnabled = notificationState
             busy = false
             return true
+        } catch HouseholdAPI.HomeDeletionError.familyStillParticipating {
+            if expected == generation {
+                message = "家族が参加中のため、この住まいは削除できません。記録は残っています。"
+                busy = false
+            }
+            return false
         } catch {
             if expected == generation {
                 message = error as? CloudError == .invalidInput ? "入力内容を確認してください。周期は1〜3650日、日付はYYYY-MM-DDで入力してください。" : "保存結果を確認できません。再読み込みして記録を確認してください。"

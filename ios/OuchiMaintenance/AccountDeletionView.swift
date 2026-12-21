@@ -194,7 +194,7 @@ import Security
                 Button("記録を書き出す", action: export).disabled(busy || !exportAvailable)
             }
             Section("削除について") {
-                Text("所有している住まいの記録を削除すると、共有している家族も見られなくなります。")
+                Text("退会時は、ご本人の情報と家族が使う記録を区別します。家族と共有した記録は、内容の確認が必要になることがあります。")
                 Text("Appleの定期購入は、アカウントを削除しても自動では解約されません。")
                 Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
                 if !deletionExplanation.isEmpty { Text(deletionExplanation) }
