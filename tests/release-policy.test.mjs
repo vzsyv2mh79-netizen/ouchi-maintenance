@@ -55,7 +55,7 @@ test('anonymous release check compares all policy paragraphs and navigation with
 });
 
 test('free launch avoids inactive offers and distinguishes local images from submitted models',()=>{
-  assert.doesNotMatch(JSON.stringify(policy),/一回払い|自動更新|定期購入|消費型|100MB|100件|5MB|有料アカウント|アップロード/);
+  assert.doesNotMatch(JSON.stringify(policy),/月額|年額|[0-9]円|100MB|100件|5MB|有料アカウント|アップロード/);
   const text = JSON.stringify(policy.privacy);
   for(const phrase of ['カメラ','端末内で文字','映像を保存・送信しません','検索するときに品番','利用者ID','表示名と時刻は含めません','本人の退出','通知の再開日']) {
     assert.ok(text.includes(phrase),phrase);
@@ -98,4 +98,14 @@ test('current Web erasure, future retirement and optional features are not confl
     const erasure=section('Web版のクラウド記録の削除');
     for(const phrase of ['一括削除はできません','退出した住まい','退会ではありません','共通ログインと端末内の記録は残ります']) assert.ok(erasure.includes(phrase));
   }
+});
+
+test('free launch describes only optional consumable support and transaction processing',()=>{
+  const support=readFileSync('app/support/page.tsx','utf8');
+  assert.doesNotMatch(support,/定期購入|subscriptions/);
+  assert.ok(support.includes('未完了の取引を再確認') && support.includes('https://reportaproblem.apple.com/'));
+  const terms=JSON.stringify(policy.terms),privacy=JSON.stringify(policy.privacy);
+  for(const phrase of ['任意の応援チップ','消費型の一回払い','自動更新はありません','使える機能は変わりません','再購入せず','Appleの購入画面','返金']) assert.ok(terms.includes(phrase));
+  for(const phrase of ['署名付き取引情報','利用登録の識別子','重複処理','カード番号を取得しません','退会時']) assert.ok(privacy.includes(phrase));
+  assert.doesNotMatch(JSON.stringify(policy),/応援チップ、写真|応援チップは提供していません/);
 });
