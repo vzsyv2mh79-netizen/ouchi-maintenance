@@ -9,12 +9,9 @@ public struct MaintenanceSuggestion: Codable, Sendable {
     public let frequency: String
     public let conditions: String
     public func task(productID: String, now: Date = Date()) throws -> CareTask {
-        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-        let format = DateFormatter(); format.locale = Locale(identifier: "en_US_POSIX")
-        format.calendar = calendar; format.timeZone = calendar.timeZone; format.dateFormat = "yyyy-MM-dd"
-        guard let next = calendar.date(byAdding: .day, value: intervalDays, to: now) else { throw CloudError.invalidInput }
+        guard let next = CareSchedule.dueDate(interval: intervalDays, selected: nil, now: now) else { throw CloudError.invalidInput }
         let value = CareTask(id: UUID().uuidString.lowercased(), productId: productID, name: name, kind: kind,
-            intervalDays: intervalDays, lastCompletedAt: nil, nextDueAt: format.string(from: next), sourceKind: sourceKind,
+            intervalDays: intervalDays, lastCompletedAt: nil, nextDueAt: CareSchedule.day(next), sourceKind: sourceKind,
             sourceUrl: sourceUrl, sourceNote: conditions, sourceFrequency: frequency)
         try value.validate()
         return value
@@ -33,13 +30,38 @@ public struct ProductCandidate: Codable, Sendable {
     public let manualLinkLabel: String?
     public let suggestions: [MaintenanceSuggestion]
 }
-public struct ProductLookup: Sendable {
-    private let transport: HouseholdAPI.Transport
-    public init(transport: @escaping HouseholdAPI.Transport = { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
+// Manufacturer lookups are independent of the household login. Do not
+// forward a model or manual URL to another endpoint on HTTP redirects.
+enum LookupTransport {
+    static func request(path: String, timeout: TimeInterval, body: [String: Any]) throws -> URLRequest {
+        let endpoint = URL(string: "https://ouchi-maintenance.vercel.app/api/" + path)!
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    static func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        let session = URLSession(configuration: config, delegate: HouseholdRedirectBlocker(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw CloudError.malformedResponse }
         return (data, response)
-    }) { self.transport = transport }
+    }
+}
+
+public struct ProductLookup: Sendable {
+    private let transport: HouseholdAPI.Transport
+    public init(transport: HouseholdAPI.Transport? = nil) {
+        self.transport = transport ?? LookupTransport.send
+    }
     public static func normalize(_ model: String) -> String {
         let value = model.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return String(value.map { "‐‑‒–—−ー".contains($0) ? Character("-") : $0 }.filter { !$0.isWhitespace })
@@ -52,12 +74,10 @@ public struct ProductLookup: Sendable {
     }
     public func search(_ input: String) async throws -> [ProductCandidate] {
         let model = Self.normalize(input)
-        guard model.range(of: #"^[A-Z0-9][A-Z0-9-]{1,79}$"#, options: .regularExpression) != nil else { throw CloudError.invalidInput }
-        var url = URLComponents(string: "https://ouchi-maintenance.vercel.app/api/product-lookup")!
-        url.queryItems = [URLQueryItem(name: "model", value: model)]
-        var request = URLRequest(url: url.url!); request.httpMethod = "GET"; request.timeoutInterval = 20
+        guard model.count <= 80, model.range(of: #"^[A-Z0-9][A-Z0-9-]+(?:\([A-Z0-9]\))?$"#, options: .regularExpression) != nil else { throw CloudError.invalidInput }
+        let request = try LookupTransport.request(path: "product-lookup", timeout: 20, body: ["model": model])
         let (data, response) = try await transport(request)
-        guard response.url?.host == "ouchi-maintenance.vercel.app", response.statusCode == 200, data.count <= 2_000_000 else { throw CloudError.malformedResponse }
+        guard response.url == request.url, response.statusCode == 200, data.count <= 2_000_000 else { throw CloudError.malformedResponse }
         struct Result: Decodable { let candidates: [ProductCandidate] }
         let result = try JSONDecoder().decode(Result.self, from: data)
         guard result.candidates.count <= 20 else { throw CloudError.malformedResponse }

@@ -17,6 +17,10 @@ private func check(_ value: @autoclosure () throws -> Bool) rethrows { let actua
             try check(try vault.prepare(binding) == binding)
             let wrong = AccountClosureReviewBinding(accountID: UUID(), epochID: binding.epochID, submissionID: binding.submissionID)
             do { _ = try vault.prepare(wrong); preconditionFailure("Scope overwrite") } catch AccountClosureReviewVault.Failure.scopeMismatch {}
+            try check(try !vault.observedProgress(accountID: binding.accountID, epochID: binding.epochID))
+            try vault.recordProgress(binding)
+            try vault.recordProgress(binding)
+            try check(try vault.prepare(binding) == binding)
             try JSONEncoder().encode(Marker(service: service, binding: binding)).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             print("PASS: synthetic protected closure reference saved with immutable retry.")
@@ -44,6 +48,10 @@ private func check(_ value: @autoclosure () throws -> Bool) rethrows { let actua
             let stored = try JSONSerialization.jsonObject(with: attributes[kSecValueData as String] as! Data) as! [String: String]
             precondition(Set(stored.keys) == ["accountID", "epochID", "submissionID"])
             let foreign = AccountClosureReviewBinding(accountID: UUID(), epochID: marker.binding.epochID, submissionID: marker.binding.submissionID)
+            try check(try vault.observedProgress(accountID: marker.binding.accountID, epochID: marker.binding.epochID))
+            try check(try !vault.observedProgress(accountID: marker.binding.accountID, epochID: UUID()))
+            try check(try !vault.observedProgress(accountID: foreign.accountID, epochID: foreign.epochID))
+            do { try vault.recordProgress(foreign); preconditionFailure("Foreign write") } catch AccountClosureReviewVault.Failure.scopeMismatch {}
             do { try vault.remove(foreign); preconditionFailure("Foreign removal") } catch AccountClosureReviewVault.Failure.scopeMismatch {}
             try check(try vault.read(submissionID: marker.binding.submissionID) == marker.binding)
             try vault.remove(marker.binding)

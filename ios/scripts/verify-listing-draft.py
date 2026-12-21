@@ -8,6 +8,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+PUBLIC_PAGES = {name: "https://ouchi-maintenance.vercel.app/" + name
+                for name in ("terms", "privacy", "support")}
+LISTING_PAGES = {"supportURL": "support", "privacyPolicyURL": "privacy"}
+
 LIMITS = {"name": 30, "subtitle": 30, "promotionalText": 170,
           "description": 4000}
 REQUIRED = {"name", "description", "keywords"}
@@ -89,8 +93,8 @@ def check_owner_fields(draft):
             continue
         if key.endswith("URL"):
             valid = public_https_url(value)
-            if not valid:
-                errors.append(f"ownerFields.{key}: expected HTTPS URL with a non-local host (reachability unverified)")
+            if not valid or value != PUBLIC_PAGES[LISTING_PAGES[key]]:
+                errors.append(f"ownerFields.{key}: expected the matching Ouchi public page (reachability unverified)")
     return errors
 
 

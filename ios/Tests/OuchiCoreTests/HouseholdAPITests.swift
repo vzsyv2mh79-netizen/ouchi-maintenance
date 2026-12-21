@@ -4,6 +4,83 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
+    func testNewTasksFollowIntervalAcrossTokyoMidnightLeapDayAndNewYear() throws {
+        let clock = ISO8601DateFormatter()
+        for (stamp, interval, day) in [
+            ("2026-12-24T14:59:59Z", 7, "2026-12-31"),
+            ("2026-12-24T15:00:00Z", 7, "2027-01-01"),
+            ("2028-02-28T03:00:00Z", 1, "2028-02-29"),
+            ("2028-02-28T03:00:00Z", 30, "2028-03-29")
+        ] {
+            let now = try XCTUnwrap(clock.date(from: stamp))
+            let date = try XCTUnwrap(CareSchedule.dueDate(interval: interval, selected: nil, now: now))
+            XCTAssertEqual(CareSchedule.day(date), day)
+        }
+    }
+
+    func testManualAndSavedDatesSurviveIntervalChangesUntilReset() throws {
+        let now = try XCTUnwrap(CareSchedule.parse("2026-12-21"))
+        let chosen = try XCTUnwrap(CareSchedule.parse("2027-01-07"))
+        XCTAssertEqual(CareSchedule.day(chosen), "2027-01-07")
+        for interval in [1, 7, 30, 3650] {
+            XCTAssertEqual(CareSchedule.dueDate(interval: interval, selected: chosen, now: now), chosen)
+        }
+        XCTAssertEqual(CareSchedule.dueDate(interval: 7, selected: nil, now: now), CareSchedule.parse("2026-12-28"))
+        XCTAssertNil(CareSchedule.parse("2026-02-29"))
+        for invalid in [-1, 0, 3651] {
+            XCTAssertNil(CareSchedule.dueDate(interval: invalid, selected: chosen, now: now))
+        }
+    }
+
+    func testHomeProtectionIdentifiesOnlyExactDeletionRefusals() async throws {
+        let protected = #"{"code":"P0001","message":"Family handoff required","hint":null,"details":null}"#
+        let cases: [(HouseholdAPI.DeletableRecord, Int, String, Bool)] = [
+            (.home, 400, protected, true),
+            (.home, 400, #"{"message":"Family handoff required"}"#, false),
+            (.home, 400, #"{"code":"P0001","message":"other"}"#, false),
+            (.home, 400, #"{"code":"other","message":"Family handoff required"}"#, false),
+            (.home, 400, protected + String(repeating: " ", count: 4096), false),
+            (.home, 409, protected, false),
+            (.home, 503, protected, false),
+            (.task, 400, protected, false),
+            (.product, 400, protected, false)
+        ]
+        for (record, status, body, family) in cases {
+            let api = HouseholdAPI(config: try config()) { request in
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                XCTAssertEqual(request.url?.path, "/rest/v1/" + record.rawValue)
+                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+            do {
+                try await api.deleteRecord(record, id: UUID().uuidString, token: "synthetic")
+                XCTFail("Rejected deletion must not succeed")
+            } catch {
+                if family { XCTAssertEqual(error as? HouseholdAPI.HomeDeletionError, .familyStillParticipating) }
+                else { XCTAssertEqual(error as? CloudError, .rejected(status)) }
+            }
+        }
+    }
+
+    func testHomeDeletionRequiresMatchingResponseOriginAndRecord() async throws {
+        let id = UUID().uuidString
+        let success = HouseholdAPI(config: try config()) { request in
+            (Data("[{\"id\":\"\(id)\"}]".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        try await success.deleteRecord(.home, id: id, token: "synthetic")
+        do {
+            try await success.deleteRecord(.home, id: UUID().uuidString, token: "synthetic")
+            XCTFail("Wrong record must not confirm deletion")
+        } catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+        let wrongURL = HouseholdAPI(config: try config()) { _ in
+            let body = #"{"code":"P0001","message":"Family handoff required"}"#
+            return (Data(body.utf8), HTTPURLResponse(url: URL(string: "https://example.invalid/")!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
+        }
+        do {
+            try await wrongURL.deleteRecord(.home, id: id, token: "synthetic")
+            XCTFail("Unexpected origin")
+        } catch { XCTAssertEqual(error as? CloudError, .malformedResponse) }
+    }
+
     func testSharedMemberReviewRefusalRequiresExactSubmissionResponse() async throws {
         let epoch = UUID(uuidString: "33333333-3333-4333-8333-333333333333")!
         let bodies = [

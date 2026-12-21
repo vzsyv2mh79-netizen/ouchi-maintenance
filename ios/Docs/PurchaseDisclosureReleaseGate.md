@@ -1,12 +1,27 @@
 # Purchase disclosure release gate
 
+The native sign-in and settings screens must provide access to the reviewed policies even if sales are paused. Configure all three destinations below and set the Boolean `OUCHI_PUBLIC_POLICIES_REVIEWED` only after checking the actual public text. A completed purchase disclosure review also qualifies for display. The public review flag cannot enable sales. Before either review, only the exact configured first-party support URL can be shown independently. Test the signed-out and signed-in paths with `test-large-text-interactions.py --test legal-links` and verify live destinations independently. The UI test uses an isolated copy and does not open the URLs.
+
+The submitted Supabase URL must identify the same project used by the Web app and the dedicated review account. Development and distribution may target a separate project. A syntactically valid publishable key still needs a real sign-in check. Never add credentials to a release report.
+
+The submission check mirrors the native purchase entry points. Tips and subscriptions both require the verified purchase and recovery route. Subscriptions additionally require reports, reminder settings and attachments. Enabled paid service paths must use the production configuration, with sandbox-only restoration disabled. This checks build settings only. Verify Apple review transactions in the sandbox separately, without granting production rights from test purchases.
+
+Submission depends on access to the free enrollment entry. The closure flow reads the current session's enrollment through the account service. In explicit mode a new login cannot use the previous session's registration. Verify the database policy, service, Web and iPhone flows together, including an existing user's fresh login and recovery from an interrupted consent. Require the resolved Boolean `OUCHI_EXPLICIT_ENROLLMENT_ENABLED` for the submission candidate. Keep the Preview server and development billing disabled. The distribution stage remains separate for test builds. These checks do not activate any of these settings.
+
+For submission, this app offers signup. The built app must also expose the account deletion request and progress screens with a reviewed processing explanation. The submission check rejects missing flags or an absent, unresolved or oversized explanation. This cannot verify an operational backend or the accuracy of the stated deadline. Confirm the whole flow and the notice of completion separately. Distribution checks for intermediate builds do not require public release flags.
+
+- https://developer.apple.com/app-store/review/guidelines/#privacy
+- https://developer.apple.com/support/offering-account-deletion-in-your-app/
+
 New purchases require the existing environment, account binding, fresh server rights and explicit product rollout gates. They additionally require `OUCHI_PURCHASE_DISCLOSURES_REVIEWED` to be a Boolean `true` and all three published destinations:
 
-- `OUCHI_TERMS_URL`
-- `OUCHI_PRIVACY_URL`
-- `OUCHI_SUPPORT_URL`
+- `OUCHI_TERMS_URL` → https://ouchi-maintenance.vercel.app/terms
+- `OUCHI_PRIVACY_URL` → https://ouchi-maintenance.vercel.app/privacy
+- `OUCHI_SUPPORT_URL` → https://ouchi-maintenance.vercel.app/support
 
-The shipping defaults are `false` and empty strings. Missing, relative, non-HTTPS, surrounding-whitespace and credential-bearing URLs are refused. Valid syntax is not evidence that a destination works or that its contents are sufficient. Do not set the review flag from a successful URL parse or a test result.
+These are planned destinations. The native and submission checks require the matching page on this exact origin without a query, fragment or trailing slash. The listing uses the same privacy and support URLs. For any domain or path change, review the Web links and published content, native configuration and validators together. The support page can stand alone while the policy documents are still drafts.
+
+The review flags default to false. The support URL is configured independently and the two policy URLs default to empty strings. Missing, relative, non-HTTPS, surrounding-whitespace and credential-bearing URLs are refused. Valid syntax is not evidence that a destination works or that its contents are sufficient. Do not set the review flag from a successful URL parse or a test result.
 
 The purchase and contract screen displays the configured links. Until review is complete, it explains that new purchases are unavailable. Existing contract checks and restore remain independent of this new-purchase gate; users must still be able to recover their purchases when new sales are paused. No client setting grants a paid entitlement.
 
@@ -19,7 +34,7 @@ The subscription purchase section is prepared separately. It requires the report
 
 Before offering a subscription, the controller reads the authenticated attachment usage API and requires its total-byte, file-count and per-file limits to match the reviewed disclosure exactly. It repeats this read after fresh server entitlement verification immediately before invoking StoreKit purchase. A missing, failed or mismatching response prevents a new subscription; it does not grant paid access. Cached capacity is cleared when the account binding changes. A delayed response is discarded unless generation, binding revision, account and current token still match. Tips do not depend on attachment capacity. Reading and restoring existing purchases remain separate.
 
-The current API contract fixes these limits at 104857600 bytes, 100 files and 5242880 bytes per file. These implementation values are not approved commercial promises. The native parser refuses different limits until the API and reviewed native policy are deliberately updated together. Mock transport tests prove control flow only; actual API/database authorization, provisioned storage, retention operations and real Sandbox service delivery still require end-to-end verification. This change neither applies a shared database migration nor enables an attachment service.
+The current API contract fixes these limits at 104857600 bytes, 100 files and 5242880 bytes per file. The approved design uses 100 MiB, 100 files and 5 MiB per file. Verify the live configuration and retention text before making commercial promises. The native parser refuses different limits until the API and reviewed native policy are deliberately updated together. Mock transport tests prove control flow only; actual API/database authorization, provisioned storage, retention operations and real Sandbox service delivery still require end-to-end verification. This change neither applies a shared database migration nor enables an attachment service.
 
 When configured, the section shows the three available benefits, the reviewed capacity/retention description, and StoreKit's full monthly or annual display price and one-month/one-year period. The annual amount is never replaced by an equivalent monthly price. It explains automatic renewal, provides Apple cancellation management, and uses the existing purchase handler with fresh account/server checks. Current rights suppress another subscription purchase. Confirmation is cleared on account or availability changes. Legal/support links and the restore operation are in the surrounding purchase/contract screen. The local hosted UI and actual Apple Sandbox flow of this new section still need verification.
 

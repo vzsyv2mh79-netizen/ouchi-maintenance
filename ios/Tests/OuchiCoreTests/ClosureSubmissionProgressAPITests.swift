@@ -64,6 +64,87 @@ private actor ProgressFlowServer {
     }
 }
 final class ClosureSubmissionProgressFlowTests: XCTestCase {
+    @MainActor func testRestartAndOtherSavedReferencesCannotReopenObservedRegistration() async throws {
+        let server = ProgressFlowServer()
+        let account = UUID(), epoch = UUID()
+        let original = AccountClosureReviewBinding(accountID: account, epochID: epoch, submissionID: UUID())
+        let older = AccountClosureReviewBinding(accountID: account, epochID: epoch, submissionID: UUID())
+        var markers: [AccountClosureReviewBinding] = []
+        func makeFlow() -> AccountClosureReviewFlow {
+            AccountClosureReviewFlow(api: .init(transport: { try await server.reply($0) }),
+                hasProgress: { owner, registration in
+                    markers.contains { $0.accountID == owner && $0.epochID == registration }
+                }, markProgress: { markers.append($0) }, persist: { _ in XCTFail("New submission"); throw CloudError.unavailable })
+        }
+        let first = makeFlow()
+        first.bind(accountID: account, epochID: epoch, revision: UUID(), restored: original)
+        _ = try await first.refresh(token: "synthetic")
+        XCTAssertEqual(markers, [original])
+        first.bind(accountID: nil, epochID: nil, revision: nil)
+        first.bind(accountID: account, epochID: epoch, revision: UUID(), restored: older)
+        XCTAssertTrue(first.retirementObserved)
+
+        let restarted = makeFlow()
+        restarted.bind(accountID: account, epochID: epoch, revision: UUID())
+        do { _ = try await restarted.startNew(password: "synthetic", token: "synthetic"); XCTFail("New intake") }
+        catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+        for reference in [original, older] {
+            let flow = makeFlow()
+            flow.bind(accountID: account, epochID: epoch, revision: UUID(), restored: reference)
+            XCTAssertTrue(try flow.restoreProtection())
+            await server.setState(reference == original ? "missing" : "review")
+            _ = try await flow.refresh(token: "synthetic")
+            XCTAssertTrue(flow.resultUnconfirmed); XCTAssertNil(flow.progress); XCTAssertNil(flow.receipt)
+            XCTAssertFalse(flow.canRetrySameSubmission)
+            do { _ = try await flow.recover(token: "synthetic"); XCTFail("Legacy read") }
+            catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+            do { _ = try await flow.cancel(token: "synthetic"); XCTFail("Cancellation") }
+            catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+            do { _ = try await flow.retry(password: "synthetic", token: "synthetic"); XCTFail("Retry") }
+            catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+        }
+        let paths = await server.paths
+        XCTAssertEqual(paths, ["progress", "progress", "progress"])
+        await server.setState("missing")
+        for (owner, registration) in [(account, UUID()), (UUID(), epoch)] {
+            let saved = AccountClosureReviewBinding(accountID: owner, epochID: registration, submissionID: UUID())
+            restarted.bind(accountID: owner, epochID: registration, revision: UUID(), restored: saved)
+            XCTAssertFalse(try restarted.restoreProtection())
+            _ = try await restarted.refresh(token: "synthetic")
+            XCTAssertTrue(restarted.canRetrySameSubmission)
+        }
+    }
+    @MainActor func testStorageOutageClearsStaleChoicesAndNeverConfirmsCompletion() async throws {
+        let server = ProgressFlowServer()
+        let saved = AccountClosureReviewBinding(accountID: UUID(), epochID: UUID(), submissionID: UUID())
+        var available = true
+        var recorded = false
+        let flow = AccountClosureReviewFlow(api: .init(transport: { try await server.reply($0) }),
+            hasProgress: { _, _ in guard available else { throw CloudError.unavailable }; return recorded },
+            markProgress: { _ in guard available else { throw CloudError.unavailable }; recorded = true },
+            persist: { $0 })
+        flow.bind(accountID: saved.accountID, epochID: saved.epochID, revision: UUID(), restored: saved)
+        await server.setState("review")
+        _ = try await flow.refresh(token: "synthetic")
+        XCTAssertEqual(flow.receipt?.state, .reviewRequired)
+        available = false
+        do { _ = try await flow.cancel(token: "synthetic"); XCTFail("Cancellation despite storage error") }
+        catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+        XCTAssertNil(flow.receipt); XCTAssertTrue(flow.resultUnconfirmed)
+        await server.setState("complete")
+        do { _ = try await flow.refresh(token: "synthetic"); XCTFail("Unpersisted confirmation") }
+        catch { XCTAssertEqual(error as? CloudError, .unavailable) }
+        XCTAssertFalse(recorded); XCTAssertNil(flow.progress); XCTAssertTrue(flow.retirementObserved)
+        available = true
+        await server.setState("missing")
+        _ = try await flow.refresh(token: "synthetic")
+        XCTAssertFalse(flow.canRetrySameSubmission); XCTAssertTrue(flow.resultUnconfirmed)
+        await server.setState("complete")
+        _ = try await flow.refresh(token: "synthetic")
+        XCTAssertTrue(recorded); XCTAssertEqual(flow.progress?.state, .complete)
+        let paths = await server.paths
+        XCTAssertEqual(paths, ["progress", "read", "progress", "progress", "progress"])
+    }
     @MainActor func testRealJobBlocksCancellationAndResubmissionEvenAfterLaterUnavailableReply() async throws {
         let server = ProgressFlowServer()
         let account = UUID(), epoch = UUID(), submission = UUID()

@@ -40,11 +40,11 @@ import Darwin
     @State private var active: Context?
     private var ready: Bool { available && !processingExplanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var requestHint: String? {
-        if flow?.retirementObserved == true { return "この依頼は削除処理へ進んでいます。同じ依頼の状況を確認してください。" }
+        if flow?.retirementObserved == true { return "この登録の削除処理が始まったことを確認済みです。保存した依頼から最新の状況を確認してください。" }
         if !loaded { return "保存した依頼の読み込みを確認してください。" }
         if selected == nil && !references.isEmpty { return "先に保存した依頼の状況を確認してください。" }
         if receipt?.state == .reviewRequired && flow?.resultUnconfirmed == false { return "この依頼は受付済みです。新しい依頼を送る前に状況を確認してください。" }
-        if selected != nil && flow?.resultUnconfirmed == true { return "保存した依頼の状況を再確認してください。新しい依頼はまだ送れません。" }
+        if selected != nil && flow?.resultUnconfirmed == true && flow?.canRetrySameSubmission != true { return "保存した依頼の状況を再確認してください。新しい依頼はまだ送れません。" }
         if password.isEmpty { return "現在のパスワードを入力してください。" }
         if !consent { return "受付と削除完了が別であることを確認し、確認欄を選んでください。" }
         return nil
@@ -153,9 +153,16 @@ import Darwin
             references = []; selected = nil; receipt = nil; progress = nil; password = ""; consent = false; busy = false; loaded = false; message = nil
             passwordFocused = false; showingCustody = false; custodyScope = nil
             confirmRequest = false; confirmCancel = false
-            let next = AccountClosureReviewFlow(api: api, persist: { try vault.prepare($0) })
+            let next = AccountClosureReviewFlow(api: api,
+                hasProgress: { try vault.observedProgress(accountID: $0, epochID: $1) },
+                markProgress: { try vault.recordProgress($0) },
+                persist: { try vault.prepare($0) })
             next.bind(accountID: accountID, epochID: epochID, revision: revision); flow = next
-            do { references = try vault.references(accountID: accountID, epochID: epochID); loaded = true }
+            do {
+                try next.restoreProtection()
+                references = try vault.references(accountID: accountID, epochID: epochID)
+                loaded = true
+            }
             catch { message = "保存した依頼を読み込めません。端末を利用できる状態で、もう一度開いてください。送信は行っていません。" }
         }
         .onDisappear {
@@ -226,7 +233,9 @@ import Darwin
             } catch {
                 guard !Task.isCancelled, active == expected else { return }
                 selected = flow.binding; receipt = nil; progress = nil
-                message = "結果を確認できません。依頼番号は保持しています。通信できる状態で同じ依頼を再確認してください。"
+                message = flow.binding == nil
+                    ? "退会依頼を送信できませんでした。ログイン状態と端末のロックを確認して、画面を開き直してください。"
+                    : "結果を確認できません。依頼番号は保持しています。通信できる状態で同じ依頼を再確認してください。"
             }
             guard !Task.isCancelled, active == expected else { return }
             do { references = try vault.references(accountID: expected.accountID, epochID: expected.epochID); loaded = true }

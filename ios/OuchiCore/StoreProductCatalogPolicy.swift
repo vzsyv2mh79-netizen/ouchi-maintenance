@@ -9,19 +9,32 @@ public struct PurchaseDisclosureLinks: Equatable, Sendable {
     public let support: URL
 
     public init?(reviewed: Bool, terms: String, privacy: String, support: String) {
-        func destination(_ raw: String) -> URL? {
-            guard raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let components = URLComponents(string: raw),
-                  components.scheme?.lowercased() == "https",
-                  let host = components.host, !host.isEmpty,
-                  components.user == nil, components.password == nil,
-                  let url = components.url else { return nil }
-            return url
-        }
-        guard reviewed, let termsURL = destination(terms),
-              let privacyURL = destination(privacy),
-              let supportURL = destination(support) else { return nil }
+        // Keep sign-in, settings and checkout on the same reviewed public pages.
+        // Reject swapped paths, Preview hosts, query tokens and fragments.
+        let origin = "https://ouchi-maintenance.vercel.app"
+        guard reviewed, terms == origin + "/terms", privacy == origin + "/privacy",
+              support == origin + "/support",
+              let termsURL = URL(string: terms), let privacyURL = URL(string: privacy),
+              let supportURL = URL(string: support) else { return nil }
         self.terms = termsURL; self.privacy = privacyURL; self.support = supportURL
+    }
+}
+
+/// A public policy review can precede purchase approval. No sale controller
+/// consumes this presentation-only type. The known support page stands alone.
+public struct PublicInformationLinks: Sendable {
+    public let policies: PurchaseDisclosureLinks?
+    public let support: URL?
+    public init(publicReview: Bool, purchaseReview: Bool, terms: String, privacy: String, support: String) {
+        policies = PurchaseDisclosureLinks(reviewed: publicReview || purchaseReview,
+                                           terms: terms, privacy: privacy, support: support)
+        if let policies {
+            self.support = policies.support
+        } else if support == "https://ouchi-maintenance.vercel.app/support" {
+            self.support = URL(string: support)
+        } else {
+            self.support = nil
+        }
     }
 }
 

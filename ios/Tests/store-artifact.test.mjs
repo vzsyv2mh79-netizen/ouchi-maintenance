@@ -55,11 +55,16 @@ assert check({**profile,'CreationDate':before.replace(tzinfo=None),'ExpirationDa
 print('passed')`).trim(),'passed');
 });
 test('distribution proof never stands in for reviewed public policies or purchase/storage disclosures',()=>{
- assert.equal(run(`assert len(m.configuration_checks(valid,'submission'))==3
-ready={**valid,**{k:'https://ouchi-maintenance.vercel.app/'+k for k in ['OUCHI_TERMS_URL','OUCHI_PRIVACY_URL','OUCHI_SUPPORT_URL']}}
+ assert.equal(run(`valid.update(SUPABASE_URL=m.OUCHI_PROJECT,OUCHI_RELEASE_PURCHASE_ENVIRONMENT='Production',OUCHI_EXPLICIT_ENROLLMENT_ENABLED=True,OUCHI_CLOSURE_REVIEW_ENABLED=True,OUCHI_CLOSURE_PROGRESS_ENABLED=True,OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION='Synthetic timing notice')
+assert len(m.configuration_checks(valid,'submission'))==4
+ready={**valid,'OUCHI_PUBLIC_POLICIES_REVIEWED':True,**{'OUCHI_'+page.upper()+'_URL':'https://ouchi-maintenance.vercel.app/'+page for page in ['terms','privacy','support']}}
 assert m.configuration_checks(ready,'submission')==[]
 assert m.configuration_checks({**ready,'OUCHI_TERMS_URL':'https://example.invalid/terms'},'submission')
-assert len(m.configuration_checks({**ready,'OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED':True},'submission'))==2
+for name in ('OUCHI_TERMS_URL','OUCHI_SUPPORT_URL'):
+ assert m.configuration_checks({**ready,'OUCHI_PRIVACY_URL':ready[name]},'submission')
+issues=m.configuration_checks({**ready,'OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED':True},'submission')
+for flag in ['OUCHI_PURCHASE_DISCLOSURES_REVIEWED','OUCHI_SUBSCRIPTION_OFFER_REVIEWED','OUCHI_ATTACHMENTS_ENABLED']:
+ assert any(flag in issue for issue in issues)
 assert len(m.configuration_checks({**ready,'OUCHI_ATTACHMENTS_ENABLED':True},'submission'))==4
 print('passed')`).trim(),'passed');
 });
@@ -82,16 +87,24 @@ for category in ['EmailAddress','Name','UserID','OtherUserContent']:
  missing=copy.deepcopy(manifest)
  missing['NSPrivacyCollectedDataTypes']=[e for e in missing['NSPrivacyCollectedDataTypes'] if e['NSPrivacyCollectedDataType']!='NSPrivacyCollectedDataType'+category]
  assert m.collection_privacy_checks(missing,{})
-for flag,category in [('OUCHI_ATTACHMENTS_ENABLED','PhotosorVideos'),('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED','PurchaseHistory'),('OUCHI_RELEASE_TIPS_ENABLED','PurchaseHistory'),('OUCHI_NATIVE_PUSH_ENABLED','DeviceID'),('OUCHI_APP_ATTEST_REGISTRATION_ENABLED','DeviceID'),('OUCHI_CLOSURE_PROGRESS_ENABLED','DeviceID'),('OUCHI_CLOSURE_READ_CUSTODY_ENABLED','DeviceID'),('OUCHI_CLOSURE_LOCAL_CLEANUP_ENABLED','DeviceID')]:
- assert m.collection_privacy_checks(manifest,{flag:True})
- complete=copy.deepcopy(manifest)
- entry=copy.deepcopy(complete['NSPrivacyCollectedDataTypes'][0]);entry['NSPrivacyCollectedDataType']='NSPrivacyCollectedDataType'+category
- complete['NSPrivacyCollectedDataTypes'].append(entry)
- assert m.collection_privacy_checks(complete,{flag:True})==[]
- assert m.collection_privacy_checks(manifest,{flag:False})==[]
+# Use the real seven-category manifest as the positive control. Derive
+# missing-category fixtures explicitly so future additions cannot mask a gap.
+def without(*names):
+ fixture=copy.deepcopy(manifest)
+ fixture['NSPrivacyCollectedDataTypes']=[e for e in fixture['NSPrivacyCollectedDataTypes'] if e['NSPrivacyCollectedDataType'] not in {'NSPrivacyCollectedDataType'+name for name in names}]
+ return fixture
+for flag,category in [('OUCHI_ATTACHMENTS_ENABLED','PhotosorVideos'),('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED','PurchaseHistory'),('OUCHI_RELEASE_TIPS_ENABLED','PurchaseHistory'),('OUCHI_NATIVE_PUSH_ENABLED','DeviceID'),('OUCHI_APP_ATTEST_REGISTRATION_ENABLED','DeviceID'),('OUCHI_CLOSURE_REVIEW_ENABLED','DeviceID'),('OUCHI_CLOSURE_PROGRESS_ENABLED','DeviceID'),('OUCHI_CLOSURE_READ_CUSTODY_ENABLED','DeviceID'),('OUCHI_CLOSURE_LOCAL_CLEANUP_ENABLED','DeviceID')]:
+ assert m.collection_privacy_checks(manifest,{flag:True})==[]
+ assert m.collection_privacy_checks(without(category),{flag:False})==[]
+ errors=m.collection_privacy_checks(without(category),{flag:True})
+ assert len(errors)==1 and category in errors[0]
 for flag in ['OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED','OUCHI_SANDBOX_RESTORE_ENABLED']:
- assert len(m.collection_privacy_checks(manifest,{flag:True}))==2
-assert m.collection_privacy_checks(manifest,{'IOS_SANDBOX_BILLING':'YES'})
+ assert m.collection_privacy_checks(manifest,{flag:True})==[]
+ for missing in [('PurchaseHistory',),('DeviceID',),('PurchaseHistory','DeviceID')]:
+  errors=m.collection_privacy_checks(without(*missing),{flag:True})
+  assert len(errors)==len(missing) and all(any(name in err for err in errors) for name in missing)
+assert m.collection_privacy_checks(without('PurchaseHistory'),{'IOS_SANDBOX_BILLING':'YES'})
+assert m.collection_privacy_checks(manifest,{'IOS_SANDBOX_BILLING':'YES'})==[]
 for value in ['NO','false','$(OUCHI_ATTACHMENTS_ENABLED)',0,1]:
  assert m.collection_privacy_checks(manifest,{'OUCHI_ATTACHMENTS_ENABLED':value})
 print('passed')`).trim(),'passed');
@@ -106,5 +119,20 @@ assert m.collection_privacy_checks(duplicate,{})
 for change in [{'NSPrivacyCollectedDataTypeLinked':False},{'NSPrivacyCollectedDataTypeLinked':'true'},{'NSPrivacyCollectedDataTypeTracking':True},{'NSPrivacyCollectedDataTypePurposes':[]},{'NSPrivacyCollectedDataTypePurposes':'NSPrivacyCollectedDataTypePurposeAppFunctionality'},{'NSPrivacyCollectedDataTypePurposes':['NSPrivacyCollectedDataTypePurposeAnalytics']}]:
  altered=copy.deepcopy(manifest);altered['NSPrivacyCollectedDataTypes'][0].update(change)
  assert m.collection_privacy_checks(altered,{})
+print('passed')`).trim(),'passed');
+});
+test('the source privacy inventory describes every bundled category and its purposes',()=>{
+ assert.equal(run(`import json,plistlib
+items=json.load(open('ios/Docs/AppPrivacyInventory.json'))['currentManifestCategories']
+entries=plistlib.loads(open('ios/OuchiMaintenance/PrivacyInfo.xcprivacy','rb').read())['NSPrivacyCollectedDataTypes']
+by_type={item['type']:item for item in items}
+assert len(by_type)==len(items)==len(entries)
+assert by_type.keys()=={entry['NSPrivacyCollectedDataType'] for entry in entries}
+for entry in entries:
+ item=by_type[entry['NSPrivacyCollectedDataType']]
+ assert item['linked'] is entry['NSPrivacyCollectedDataTypeLinked'] is True
+ assert item['tracking'] is entry['NSPrivacyCollectedDataTypeTracking'] is False
+ assert item['purpose']=='app functionality' and item['evidence']
+ assert entry['NSPrivacyCollectedDataTypePurposes']==['NSPrivacyCollectedDataTypePurposeAppFunctionality']
 print('passed')`).trim(),'passed');
 });

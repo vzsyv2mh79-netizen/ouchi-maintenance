@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Read-only checks for an already built app; never uploads or enables features."""
-import argparse,datetime,json,pathlib,plistlib,re,runpy,subprocess,urllib.parse
+import argparse,datetime,json,pathlib,plistlib,re,runpy,subprocess
 
 # Share exactly the listing preflight syntax rule; neither check performs DNS
 # resolution or proves page content, redirects, or operational readiness.
-public_https_url = runpy.run_path(str(pathlib.Path(__file__).with_name("verify-listing-draft.py")))["public_https_url"]
+listing = runpy.run_path(str(pathlib.Path(__file__).with_name("verify-listing-draft.py")))
+public_https_url = listing["public_https_url"]
 
 def encryption_dependency_checks(app, runner=subprocess.run):
     """Guard the reviewed OS-only dependency boundary, not legal classification.
@@ -42,35 +43,103 @@ def encryption_dependency_checks(app, runner=subprocess.run):
         errors.append('Encryption dependency inspection failed')
     return errors
 
+# Matches the Web account backend and the dedicated App Review login.
+OUCHI_PROJECT = 'https://hphifiqyypwyxkzfanod.supabase.co'
+
+def purchase_route_checks(info):
+    """Mirror NativeStore's prerequisites without enabling a store or a feature."""
+    errors=[]
+    recovery='OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED'
+    subscriptions='OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED'
+    tips='OUCHI_RELEASE_TIPS_ENABLED'
+    reports='OUCHI_REPORTS_ENABLED'
+    reminders='OUCHI_REMINDER_SETTINGS_ENABLED'
+    for key in (tips,subscriptions,recovery,reports,reminders,'OUCHI_ATTACHMENTS_ENABLED'):
+        if type(info.get(key,False)) is not bool:
+            errors.append(key+' must be a resolved boolean')
+    if (info.get(tips) is True or info.get(subscriptions) is True) and info.get(recovery) is not True:
+        errors.append(recovery+' required for new purchases and the verified entitlement route')
+    if info.get(recovery) is True or info.get('OUCHI_ATTACHMENTS_ENABLED') is True:
+        if info.get('OUCHI_RELEASE_PURCHASE_ENVIRONMENT') != 'Production':
+            errors.append('OUCHI_RELEASE_PURCHASE_ENVIRONMENT must be Production for the public app')
+    for feature,environment in [(reports,'OUCHI_REPORT_ENVIRONMENT'),(reminders,'OUCHI_REMINDER_SETTINGS_ENVIRONMENT')]:
+        if info.get(subscriptions) is True and info.get(feature) is not True:
+            errors.append(feature+' required for the reviewed subscription offer')
+        if info.get(feature) is True and info.get(environment) != 'Production':
+            errors.append(environment+' must be Production for the public app')
+    if info.get('OUCHI_SANDBOX_RESTORE_ENABLED',False) is not False:
+        errors.append('OUCHI_SANDBOX_RESTORE_ENABLED must be off for the public app')
+    return errors
+
 def configuration_checks(info,stage):
     errors=[]
     key=info.get('SUPABASE_PUBLISHABLE_KEY','')
-    url=urllib.parse.urlparse(str(info.get('SUPABASE_URL','')))
-    if not isinstance(key,str) or not key.startswith('sb_publishable_') or not 20<len(key)<=4096 or any(c.isspace() for c in key):
+    url=info.get('SUPABASE_URL')
+    if not isinstance(key,str) or not 20<len(key)<=4096 or not re.fullmatch(r'sb_publishable_[a-zA-Z0-9_-]+',key):
         errors.append('Enabled modern public client key is missing; never use a server key')
-    if url.scheme!='https' or not re.fullmatch(r'[a-z]{20}\.supabase\.co',url.netloc) or url.path not in ('','/'):
+    if not isinstance(url,str) or not re.fullmatch(r'https://[a-z0-9]{20}[.]supabase[.]co/?',url):
         errors.append('Exact HTTPS Supabase project URL is missing')
+    elif stage=='submission' and url.rstrip('/')!=OUCHI_PROJECT:
+        errors.append('SUPABASE_URL must match the Ouchi account and App Review project')
     # Xcode review builds use a string, while fixtures can use a plist boolean.
     # Unresolved build substitutions also cannot establish a shipping build.
     sample=info.get('OUCHI_REVIEW_SAMPLE_DATA',False)
     if sample is not False and sample not in ('','NO','false','0'):
         errors.append('Sample-data review app cannot be submitted')
     if stage=='submission':
+        errors.extend(purchase_route_checks(info))
         if info.get('ITSAppUsesNonExemptEncryption') is not False:
             errors.append('Reviewed Apple OS-only encryption declaration must be a resolved false boolean')
-        for name in ('OUCHI_TERMS_URL','OUCHI_PRIVACY_URL','OUCHI_SUPPORT_URL'):
-            if not public_https_url(info.get(name)):
+        for page, address in listing["PUBLIC_PAGES"].items():
+            name = "OUCHI_" + page.upper() + "_URL"
+            if not public_https_url(info.get(name)) or info[name] != address:
                 errors.append(name+' must be a reviewed public HTTPS page (reachability unverified)')
+        # New sign-ins need a way to bind their session before the deletion
+        # screen can load the active registration. A household alone is not proof.
+        if info.get('OUCHI_EXPLICIT_ENROLLMENT_ENABLED') is not True:
+            errors.append('OUCHI_EXPLICIT_ENROLLMENT_ENABLED required to reach registration and account deletion after sign-in')
+        if info.get('OUCHI_SANDBOX_REVIEW_SERVER',False) is not False:
+            errors.append('OUCHI_SANDBOX_REVIEW_SERVER must be off for the public app')
+        billing=info.get('IOS_SANDBOX_BILLING', 'NO')
+        if billing is not False and billing != 'NO':
+            errors.append('IOS_SANDBOX_BILLING must be off for the public app')
+        # This app offers signup. Match NativeStore.closureReviewConfigured.
+        for field in ('OUCHI_CLOSURE_PROGRESS_ENABLED','OUCHI_CLOSURE_REVIEW_ENABLED'):
+            if info.get(field) is not True:
+                errors.append(field+' required for in-app account deletion')
+        explanation = info.get('OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION')
+        if (not isinstance(explanation,str) or not explanation.strip()
+                or len(explanation.strip().encode('utf-8')) > 2048
+                or '$(' in explanation or '${' in explanation):
+            errors.append('OUCHI_CLOSURE_REVIEW_PROCESSING_EXPLANATION must explain deletion timing in the submitted app')
+        # The native UI hides unreviewed pages even when the URLs parse.
+        # Policy publication never authorizes StoreKit sales.
+        reviewed = info.get('OUCHI_PUBLIC_POLICIES_REVIEWED') is True
+        purchase_review = info.get('OUCHI_PURCHASE_DISCLOSURES_REVIEWED') is True
+        if not (reviewed or purchase_review):
+            errors.append('OUCHI_PUBLIC_POLICIES_REVIEWED or purchase review required for visible native policy links')
+        for field in ('OUCHI_PUBLIC_POLICIES_REVIEWED','OUCHI_PURCHASE_DISCLOSURES_REVIEWED'):
+            if field in info and type(info[field]) is not bool:
+                errors.append(field+' must be a resolved boolean')
         if info.get('OUCHI_RELEASE_TIPS_ENABLED') or info.get('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED'):
             if info.get('OUCHI_PURCHASE_DISCLOSURES_REVIEWED') is not True:
                 errors.append('OUCHI_PURCHASE_DISCLOSURES_REVIEWED is required before enabling purchases')
         if info.get('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED'):
             if info.get('OUCHI_SUBSCRIPTION_OFFER_REVIEWED') is not True:
                 errors.append('OUCHI_SUBSCRIPTION_OFFER_REVIEWED is required before enabling subscriptions')
+        if info.get('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED') and info.get('OUCHI_ATTACHMENTS_ENABLED') is not True:
+            errors.append('OUCHI_ATTACHMENTS_ENABLED required for the reviewed subscription offer')
         if info.get('OUCHI_ATTACHMENTS_ENABLED'):
-            for name in ('OUCHI_ATTACHMENT_MAXIMUM_BYTES','OUCHI_ATTACHMENT_MAXIMUM_FILES','OUCHI_ATTACHMENT_MAXIMUM_FILE_BYTES'):
-                if not isinstance(info.get(name),int) or isinstance(info.get(name),bool) or info[name]<=0:errors.append(name+' must be a reviewed positive limit')
-            if not str(info.get('OUCHI_ATTACHMENT_RETENTION_DESCRIPTION','')).strip():errors.append('Attachment retention explanation is missing')
+            # Match the submitted capacity to the native usage parser and the Japanese terms.
+            for name, expected in {'OUCHI_ATTACHMENT_MAXIMUM_BYTES':104857600,
+                                   'OUCHI_ATTACHMENT_MAXIMUM_FILES':100,
+                                   'OUCHI_ATTACHMENT_MAXIMUM_FILE_BYTES':5242880}.items():
+                if type(info.get(name)) is not int or info[name] != expected:
+                    errors.append(name+' does not match the reviewed capacity')
+            retention = info.get('OUCHI_ATTACHMENT_RETENTION_DESCRIPTION')
+            if (not isinstance(retention,str) or not 0 < len(retention.strip()) <= 2000
+                    or '$(' in retention or '${' in retention):
+                errors.append('Attachment retention explanation is missing, unresolved or oversized')
     return errors
 
 def profile_checks(profile,team,bundle_id,stage,now=None):

@@ -1102,6 +1102,8 @@ struct FormalChannelSelection {
         #if DEBUG
         if isClosureUIReviewSample { return }
         if isUIReviewSample, Bundle.main.bundleIdentifier == "dev.ouchi.review.storecaptures" || (Bundle.main.bundleIdentifier == "dev.ouchi.review.closure" && ProcessInfo.processInfo.environment["OUCHI_REVIEW_MFA_UI"] == "1") {
+            if Bundle.main.bundleIdentifier == "dev.ouchi.review.storecaptures",
+               ProcessInfo.processInfo.environment["OUCHI_REVIEW_SIGNED_OUT"] == "1" { return }
             // Capture-only fixture loading does not depend on simulator notification daemons.
             // api/session here are the in-memory sample objects, never live credentials.
             guard !busy, let session, let api else { return }
@@ -1340,6 +1342,15 @@ struct FormalChannelSelection {
               Bundle.main.infoDictionary?["OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED"] as? Bool == true,
               let value = Bundle.main.infoDictionary?["OUCHI_RELEASE_PURCHASE_ENVIRONMENT"] as? String else { return nil }
         return BillingEnvironment(rawValue: value)
+    }
+    var publicInformation: PublicInformationLinks {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return PublicInformationLinks(
+            publicReview: info["OUCHI_PUBLIC_POLICIES_REVIEWED"] as? Bool == true,
+            purchaseReview: info["OUCHI_PURCHASE_DISCLOSURES_REVIEWED"] as? Bool == true,
+            terms: info["OUCHI_TERMS_URL"] as? String ?? "",
+            privacy: info["OUCHI_PRIVACY_URL"] as? String ?? "",
+            support: info["OUCHI_SUPPORT_URL"] as? String ?? "")
     }
     // Explicit rollout gates, separate from read/restore and verified paid rights.
     var releasePurchaseDisclosureLinks: PurchaseDisclosureLinks? {
@@ -2451,6 +2462,12 @@ struct FormalChannelSelection {
             remindersEnabled = notificationState
             busy = false
             return true
+        } catch HouseholdAPI.HomeDeletionError.familyStillParticipating {
+            if expected == generation {
+                message = "家族が参加中のため、この住まいは削除できません。記録は残っています。"
+                busy = false
+            }
+            return false
         } catch {
             if expected == generation {
                 message = error as? CloudError == .invalidInput ? "入力内容を確認してください。周期は1〜3650日、日付はYYYY-MM-DDで入力してください。" : "保存結果を確認できません。再読み込みして記録を確認してください。"

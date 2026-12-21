@@ -8,8 +8,9 @@ const compile=path=>ts.transpileModule(readFileSync(path,'utf8'),{compilerOption
 const responseStub=moduleURL('export const NextResponse={json:(body,init)=>Response.json(body,init)};');
 const modelStub=moduleURL('export const normalizeModel=value=>value;');
 const parserStub=moduleURL('export function inspectManual(){throw Error("unexpected parser invocation");}');
+const replies=moduleURL(compile('lib/lookup-json.ts').replace('"next/server"',JSON.stringify(responseStub)));
 const source=compile('app/api/manual-suggestions/route.ts')
- .replace('"next/server"',JSON.stringify(responseStub))
+ .replace('"@/lib/lookup-json"',JSON.stringify(replies))
  .replace('"@/lib/product-lookup"',JSON.stringify(modelStub))
  .replace('"@/lib/manual-evidence"',JSON.stringify(moduleURL(compile('lib/manual-evidence.ts'))))
  .replace('"@/lib/manual-pdf"',JSON.stringify(parserStub));

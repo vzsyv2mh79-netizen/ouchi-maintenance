@@ -47,15 +47,42 @@ struct AccountClosureReviewVault {
     }
     /// Enumerate references after restart without selecting/renewing an unknown request.
     func references(accountID: UUID, epochID: UUID? = nil) throws -> [AccountClosureReviewBinding] {
+        try scopedItems(accountID: accountID, epochID: epochID).map(\.binding)
+    }
+    // The immutable three-ID payload is unchanged. The optional attribute can
+    // only suppress actions. It never authorizes access or confirms deletion.
+    private static let observed = Data("ouchi-progress-v1".utf8)
+    private func scopedItems(accountID: UUID, epochID: UUID?) throws -> [(binding: AccountClosureReviewBinding, processing: Bool)] {
         try valid(.init(accountID: accountID, epochID: epochID ?? accountID, submissionID: UUID()))
-        var values: [AccountClosureReviewBinding] = []; var seen = Set<UUID>()
+        var values: [(binding: AccountClosureReviewBinding, processing: Bool)] = []; var seen = Set<UUID>()
         for item in try items() {
             guard let name = item[kSecAttrAccount as String] as? String, name.hasPrefix("closure-review-"),
                   let id = UUID(uuidString: String(name.dropFirst("closure-review-".count))), seen.insert(id).inserted,
                   let saved = try read(submissionID: id) else { throw Failure.unavailable }
-            if saved.accountID == accountID && (epochID == nil || saved.epochID == epochID) { values.append(saved) }
+            guard saved.accountID == accountID, epochID == nil || saved.epochID == epochID else { continue }
+            if let marker = item[kSecAttrGeneric as String] {
+                guard let data = marker as? Data, data == Self.observed else { throw Failure.unavailable }
+                values.append((saved, true))
+            } else {
+                values.append((saved, false))
+            }
         }
-        return values.sorted { $0.submissionID.uuidString < $1.submissionID.uuidString }
+        return values.sorted { $0.binding.submissionID.uuidString < $1.binding.submissionID.uuidString }
+    }
+    func observedProgress(accountID: UUID, epochID: UUID) throws -> Bool {
+        try scopedItems(accountID: accountID, epochID: epochID).contains { $0.processing }
+    }
+    func recordProgress(_ binding: AccountClosureReviewBinding) throws {
+        try valid(binding)
+        func marked() throws -> Bool {
+            let scoped = try scopedItems(accountID: binding.accountID, epochID: binding.epochID)
+            guard let item = scoped.first(where: { $0.binding == binding }) else { throw Failure.scopeMismatch }
+            return item.processing
+        }
+        if try marked() { return }
+        let update = [kSecAttrGeneric as String: Self.observed]
+        guard SecItemUpdate(query(binding.submissionID) as CFDictionary, update as CFDictionary) == errSecSuccess,
+              try marked() else { throw Failure.unavailable }
     }
     func prepare(_ binding: AccountClosureReviewBinding) throws -> AccountClosureReviewBinding {
         try valid(binding)
