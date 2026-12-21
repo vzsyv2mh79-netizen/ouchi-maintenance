@@ -13,13 +13,13 @@ test('two complete policy documents use the verified public support identity',()
     assert.equal(new Set(doc.sections.map(s=>s[0])).size,doc.sections.length);
     assert.ok(doc.sections.every(s=>s.length>=2 && s.every(v=>v.trim())));
     assert.ok(readFileSync('app/'+key+'/page.tsx','utf8').includes('kind="'+key+'"'));
-    for(const item of ['100MB','100件','5MB','書き出し','家族','退会','Apple']) assert.ok(JSON.stringify(doc).includes(item),item);
+    for(const item of ['無料','品番','書き出し','家族','退会','Apple','表示名','通知']) assert.ok(JSON.stringify(doc).includes(item),item);
   }
 });
 test('no sale promise or implicit release date in the draft',()=>{
   assert.equal(policy.effective,null);
   const terms=JSON.stringify(policy.terms);
-  for(const phrase of ['一回払い','自動更新','解約','復元','無料','消費型']) assert.ok(terms.includes(phrase));
+  for(const phrase of ['無料','10分以内','本人','期限','製品','取り消せます']) assert.ok(terms.includes(phrase));
   assert.doesNotMatch(terms,/\d円/);
   for(const phrase of ['品番','Supabase','Vercel','Resend','同意の撤回','バックアップ','共通ログイン','問い合わせ','米国']) assert.ok(JSON.stringify(policy.privacy).includes(phrase));
 });
@@ -54,13 +54,12 @@ test('anonymous release check compares all policy paragraphs and navigation with
     assert.equal((await verifyPublished(candidate,read,time)).length,3);
 });
 
-test('attachment notices explain shared capacity and reconciliation before a user discards the original',()=>{
-  const clause=(doc,title)=>doc.sections.find(section=>section[0]===title).slice(1).join('');
-  const terms=clause(policy.terms,'写真・保証書の保管を利用する場合');
-  const privacy=clause(policy.privacy,'写真・保証書を保存する場合');
-  assert.match(clause(policy.privacy,'端末に残るもの'),/ファイルの本体と識別子を端末内に一時保存/);
-  for(const phrase of ['サービス全体の空き容量','確認が終わっていない','元のファイル','閲覧・書き出し']) assert.ok(terms.includes(phrase));
-  for(const phrase of ['保存先の識別子','ハッシュ値','再確認','閲覧と書き出し']) assert.ok(privacy.includes(phrase));
+test('free launch avoids inactive offers and distinguishes local images from submitted models',()=>{
+  assert.doesNotMatch(JSON.stringify(policy),/一回払い|自動更新|定期購入|消費型|100MB|100件|5MB|有料アカウント|アップロード/);
+  const text = JSON.stringify(policy.privacy);
+  for(const phrase of ['カメラ','端末内で文字','映像を保存・送信しません','検索するときに品番','利用者ID','表示名と時刻は含めません','本人の退出','通知の再開日']) {
+    assert.ok(text.includes(phrase),phrase);
+  }
 });
 
 test('privacy distinguishes local matches, online lookups, previous builds and optional external search',()=>{
@@ -68,10 +67,10 @@ test('privacy distinguishes local matches, online lookups, previous builds and o
   for(const phrase of ['端末内の一覧','オンライン検索','旧版','公式PDF','利用条件への同意','リンクを開いた場合','Googleに送られます']) assert.ok(text.includes(phrase));
 });
 
-test('closing registration, Apple renewal and device-local proof of progress are distinct',()=>{
+test('closing registration and device-local proof of progress are distinct',()=>{
   const terms=policy.terms.sections.find(([title])=>title==='退会と記録の取り扱い').join('');
   const local=policy.privacy.sections.find(([title])=>title==='端末に残るもの').join('');
-  for (const phrase of ['退会しても自動では解約されません','受付と削除の完了は別','保存した依頼','完了したとは限りません']) assert.ok(terms.includes(phrase),phrase);
+  for (const phrase of ['申請前','処理期間','受付と削除の完了は別','保存した依頼','完了したとは限りません']) assert.ok(terms.includes(phrase),phrase);
   for (const phrase of ['依頼番号','処理の開始','ログアウト後も','完了したことを示すものではありません']) assert.ok(local.includes(phrase),phrase);
 });
 
