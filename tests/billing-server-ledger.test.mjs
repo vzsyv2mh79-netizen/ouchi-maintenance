@@ -208,6 +208,7 @@ test('review tip verifier is off by default, Sandbox only, and cannot authorize 
   assert.equal(server.billingConfiguration().environment,'Production');
   assert.equal(server.tipSalesEnabled(server.billingConfiguration()),false);
   await assert.rejects(()=>server.verifyBillingTransaction('e30.e30.c2ln',{...config,certificates:[]}));
+  await assert.rejects(()=>verifier.verifyAndDecodeNotification('e30.e30.c2ln'));
   process.env.OUCHI_TIP_SALES_ENABLED='true';
   assert.equal(server.tipSalesEnabled(config),false);
   delete process.env.OUCHI_REVIEW_TIPS_ENABLED;

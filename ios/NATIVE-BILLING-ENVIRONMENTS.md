@@ -11,6 +11,8 @@ See [the launch checklist](Docs/FreeLaunch-ja.md). Subscriptions and attachment 
 
 Both switches default to off. Both require the production deployment and verified ledger configuration with current registration binding. The review endpoint accepts only signed Sandbox tips for the current registration. It returns a free plan and a review-specific acknowledgement. It never enables production offers. Never select the verifier from request data. Ledger records are scoped by environment, including when a transaction identifier exists in both. Local test results do not establish Apple Sandbox delivery.
 
+For [App Store Server Notifications V2](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/enter-server-urls-for-app-store-server-notifications), configure distinct destinations after verification. The Sandbox destination is `/api/billing/review-tips/notifications` on the production origin. The production destination remains `/api/billing/notifications`. A missing Sandbox URL sends test traffic to the production destination where the production verifier will reject it. The review handler uses the review switch, verifies the signed TEST event or a signed Sandbox tip event and its inner transaction, and leaves subscription renewal data out. Acknowledgement of a persisted transaction is independent of any further operational response to a consumption request. Test Apple delivery and retries separately.
+
 ## Historical development notes (2026-10-11)
 
 The following notes describe the earlier development configuration and subscription prototype.

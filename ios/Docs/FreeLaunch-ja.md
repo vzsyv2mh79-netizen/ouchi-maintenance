@@ -14,6 +14,8 @@
 - 両方とも初期値は無効。審査用はサーバーの `OUCHI_REVIEW_TIPS_ENABLED` のみを明示的に許可し、`OUCHI_TIP_SALES_ENABLED` は無効にしたまま検証できる。前者では、AppleのSandbox署名・消費型3商品・現在の利用登録を `/api/billing/review-tips` で確認する。一般販売のAPIからこの経路への自動再試行はしない。台帳は同一DB内で環境と取引IDを組み合わせて区別する。どちらも有料機能を付与しない。
 - 審査用の画面にはテスト環境と表示されること、保留中に再購入を促さないこと、保存応答が途切れても同じアカウントで再照会できることを確認する。実際のSandbox購入、返金、サーバー通知の到達と台帳反映は別途検証する。停止時は新規販売と未完了取引の照合を区別する。審査用スイッチを切ると照会と保存の両方が止まるため、未処理のテスト取引を先に確認する。
 
+- [Appleの通知先設定](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/enter-server-urls-for-app-store-server-notifications) はバージョン2を使用する。Sandbox用は本番ドメインの `/api/billing/review-tips/notifications`、一般販売用は `/api/billing/notifications`。Sandbox欄を空にするとテスト通知も一般販売用に届く。設定後、署名付きTEST、チップの返金、再送、退会済みの通知を確認する。端末からの照会と通知の順序が逆でも二重に計上しないことを確かめる。
+
 ## 変更を確認する
 
 1. Nodeで `node --test tests/free-*.test.mjs ios/Tests/store-artifact.test.mjs` を実行する。隔離した合成ユーザーで本人以外の取り消し拒否、同日重複、後続の編集、期限切れ、退出・管理引き継ぎ、親項目の削除を確認する。既存の履歴やバックアップから完了者を推測しない。

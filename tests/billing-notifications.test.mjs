@@ -45,3 +45,47 @@ test('actual notification handler distinguishes invalid proof from retryable per
   const invalidWrites=h.writes;h.notification={};assert.equal((await send()).status,400);assert.equal(h.writes,invalidWrites);
  }finally{delete globalThis.notificationHarness;}
 });
+
+test('review server notifications accept only verified Sandbox tips or TEST, preserving retirement and retries', async()=>{
+ const compile=path=>ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText;
+ const reviewStub=moduleURL(`
+ export * from ${JSON.stringify(stub)};
+ export function reviewTipConfiguration(){return globalThis.notificationHarness.enabled?
+   {environment:'Sandbox',storage:'verified-ledger',bundleId:'jp.ouchi.maintenance'}:null}
+ `);
+ const review=await import(moduleURL(compile('app/api/billing/review-tips/notifications/route.ts')
+  .replaceAll("'@/lib/billing-server'",JSON.stringify(reviewStub))
+  .replaceAll("'@/lib/billing-notification-inbox'",JSON.stringify(inbox))
+  .replaceAll("'@/lib/billing'",JSON.stringify(moduleURL(compile('lib/billing.ts'))))));
+ const tip={transactionId:'123',originalTransactionId:'123',accountToken:'22222222-2222-4222-8222-222222222222',
+  environment:'Sandbox',productId:'ouchi.tip.small',revokedAt:99};
+ const data={bundleId:'jp.ouchi.maintenance',environment:'Sandbox'};
+ const event={notificationUUID:'11111111-1111-4111-8111-111111111111',notificationType:'REFUND',
+  signedDate:100,data:{...data,signedTransactionInfo:'signed-tip'}};
+ const h=globalThis.notificationHarness={enabled:false,writes:0,notification:event,transaction:tip};
+ const send=()=>review.POST(new Request('https://example.invalid/api/billing/review-tips/notifications',
+  {method:'POST',body:JSON.stringify({signedPayload:'synthetic'})})).then(r=>r.status);
+ try{
+  assert.equal(await send(),503);
+  h.enabled=true;
+  for(const invalid of [{outerInvalid:true},{innerInvalid:true},{transaction:{...tip,environment:'Production'}},
+   {transaction:{...tip,productId:'ouchi.premium.monthly'}},{transaction:{...tip,expiresAt:999}},
+   {notification:{...event,data}},{notification:{...event,notificationType:'TEST'}},
+   ...[{signedRenewalInfo:'renewal'},{bundleId:'other'},{environment:'Production'}]
+    .map(fields=>({notification:{...event,data:{...event.data,...fields}}}))]){
+   Object.assign(h,{outerInvalid:false,innerInvalid:false,transaction:tip,notification:event},invalid);
+   assert.equal(await send(),400);
+   assert.equal(h.writes,0);
+  }
+  h.notification={...event,notificationType:'TEST',data};
+  assert.equal(await send(),200);assert.equal(h.inbox.payload.disposition,'test');assert.equal(h.writes,1);
+  h.notification=event;h.inbox=undefined;h.retired=true;
+  assert.equal(await send(),200);assert.equal(h.context,'notification');assert.equal(h.inbox,undefined);
+  h.retired=false;h.databaseFailure=true;assert.equal(await send(),503);assert.equal(h.inbox,undefined);
+  h.databaseFailure=false;h.inboxFailure=true;assert.equal(await send(),503);
+  h.inboxFailure=false;assert.equal(await send(),200);
+  assert.equal(h.payload.revokedAt,99);assert.equal(h.persistedSigned,'signed-tip');
+  assert.equal(h.inbox.payload.accountToken,tip.accountToken);
+  assert.equal(h.inbox.payload.environment,'Sandbox');assert.equal(h.inbox.payload.notificationType,'REFUND');
+ }finally{delete globalThis.notificationHarness}
+});
