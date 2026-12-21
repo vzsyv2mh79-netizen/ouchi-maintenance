@@ -35,8 +35,9 @@ export default function SupportPage() {
       <p style={paragraph}>所有する住まいに家族が参加中の場合は、住まいの削除も一括削除もできません。共通ログインや端末内の記録は一括削除の対象外です。退会や個人情報の削除については、<a href="#contact">問い合わせ先</a>にご相談ください。</p>
     </section>
     <section style={section} aria-labelledby="purchases">
-      <h2 id="purchases">Appleの定期購入を確認するとき</h2>
-      <p style={paragraph}>Appleで購入した定期購入の確認・解約は、<a href="https://apps.apple.com/account/subscriptions">Appleのサブスクリプション管理画面</a>で行えます。アプリの削除や退会だけでは、定期購入は解約されません。</p>
+      <h2 id="purchases">応援チップの購入を確認するとき</h2>
+      <p style={paragraph}>iPhone版で「開発を応援する」が表示されている場合に選べる、任意の一回払いです。自動更新はなく、使える機能も変わりません。</p>
+      <p style={paragraph}>保留中は承認をお待ちください。通信が途切れたときは再購入せず、購入時のアカウントで「設定」→「開発を応援する」→「未完了の取引を再確認」を選んでください。返金の申請は<a href="https://reportaproblem.apple.com/">Appleの「問題を報告」</a>で行えます。</p>
     </section>
     <section style={section} aria-labelledby="contact">
       <h2 id="contact">問い合わせ</h2>

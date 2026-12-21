@@ -17,7 +17,7 @@ export function Policy({kind}: {kind: Kind}) {
   const other = kind === 'terms' ? 'privacy' : 'terms';
   return <main className={styles.page} id="top">
     <div className={styles.links}><Link href="/">おうちメンテ</Link><Link href={'/'+other}>{policy[other].title}</Link></div>
-    {!published && <aside>下書き · {policy.revision}<br/>未施行です。購入・保管・退会には提供前の機能を含みます。</aside>}
+    {!published && <aside>下書き · {policy.revision}<br/>未施行です。無料版の確認用です。家族の履歴や退会など提供前の機能を含みます。</aside>}
     <h1>{doc.title}</h1>
     {published && <p>施行日　{policy.effective}</p>}
     <p>{doc.lead}</p>
@@ -33,7 +33,7 @@ export function Policy({kind}: {kind: Kind}) {
       <p>{policy.operator}<br/><a href={'mailto:'+policy.contact}>{policy.contact}</a></p>
       <p>パスワード、確認コード、カード番号は送らないでください。</p>
       <div className={styles.links}><Link href="/support">使い方・問い合わせ</Link>
-        <a href="https://apps.apple.com/account/subscriptions">Appleの定期購入を管理</a>
+        <a href="https://reportaproblem.apple.com/">Appleで購入の問題を報告</a>
         {kind === 'terms' && <a href="https://www.apple.com/legal/internet-services/itunes/dev/stdeula/">Appleの標準使用許諾契約</a>}
       </div>
     </section>
