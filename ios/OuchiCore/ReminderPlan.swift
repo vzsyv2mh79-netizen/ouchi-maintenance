@@ -26,6 +26,30 @@ public struct ReminderSchedule: Codable, Equatable, Sendable {
                       leadDays: c.decode(Int.self, forKey: .leadDays), includeOverdue: c.decode(Bool.self, forKey: .includeOverdue))
     }
 }
+/// A local delay belongs to one occurrence. A new completion or a reschedule ends it.
+public struct CareSnooze: Codable, Equatable, Sendable {
+    public enum Choice: Sendable { case tomorrow, saturday }
+    public let taskID: String
+    public let productID: String
+    public let due: String
+    public let last: String?
+    public let resumeDay: String
+
+    public init(task: CareTask, choice: Choice, now: Date) throws {
+        let calendar = CareSchedule.calendar
+        let untilSaturday = (7 - calendar.component(.weekday, from: now)) % 7
+        let days = choice == .tomorrow ? 1 : (untilSaturday == 0 ? 7 : untilSaturday)
+        guard task.nextDueAt <= CareSchedule.day(now),
+              let next = calendar.date(byAdding: .day, value: days, to: now) else { throw CloudError.invalidInput }
+        taskID = task.id; productID = task.productId; due = task.nextDueAt
+        last = task.lastCompletedAt; resumeDay = CareSchedule.day(next)
+    }
+    public func matches(_ task: CareTask, today: String) -> Bool {
+        task.id == taskID && task.productId == productID && task.nextDueAt == due &&
+        task.lastCompletedAt == last && resumeDay > today
+    }
+}
+
 public enum ReminderPlan {
     /// An already verified paid period bounds custom notifications. Pending
     /// requests after expiry use the free schedule even if the app stays closed.
@@ -37,7 +61,7 @@ public enum ReminderPlan {
         let free = try make(data, now: now, schedule: .free).filter { $0.date >= premiumValidUntil }
         return (custom + free).sorted { $0.date < $1.date }
     }
-    public static func make(_ data: Household, now: Date = Date(), schedule: ReminderSchedule = .free) throws -> [DailyReminder] {
+    public static func make(_ data: Household, now: Date = Date(), schedule: ReminderSchedule = .free, snoozes: [String: CareSnooze] = [:]) throws -> [DailyReminder] {
         _ = try Backup.canonical(data)
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -49,7 +73,10 @@ public enum ReminderPlan {
                   let date = calendar.date(bySettingHour: schedule.minuteOfDay / 60, minute: schedule.minuteOfDay % 60, second: 0, of: day),
                   date > now, let horizon = calendar.date(byAdding: .day, value: schedule.leadDays, to: day) else { return nil }
             let key = formatter.string(from: date), last = formatter.string(from: horizon)
-            let count = data.tasks.filter { $0.nextDueAt <= last && (schedule.includeOverdue || $0.nextDueAt >= key) }.count
+            let count = data.tasks.filter { task in
+                task.nextDueAt <= last && (schedule.includeOverdue || task.nextDueAt >= key)
+                    && snoozes[task.id]?.matches(task, today: key) != true
+            }.count
             return count > 0 ? DailyReminder(date: date, count: count) : nil
         }
     }

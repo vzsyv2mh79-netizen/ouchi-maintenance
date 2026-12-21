@@ -87,12 +87,33 @@ for category in ['EmailAddress','Name','UserID','OtherUserContent']:
  missing=copy.deepcopy(manifest)
  missing['NSPrivacyCollectedDataTypes']=[e for e in missing['NSPrivacyCollectedDataTypes'] if e['NSPrivacyCollectedDataType']!='NSPrivacyCollectedDataType'+category]
  assert m.collection_privacy_checks(missing,{})
-# Use the real seven-category manifest as the positive control. Derive
-# missing-category fixtures explicitly so future additions cannot mask a gap.
 def without(*names):
  fixture=copy.deepcopy(manifest)
  fixture['NSPrivacyCollectedDataTypes']=[e for e in fixture['NSPrivacyCollectedDataTypes'] if e['NSPrivacyCollectedDataType'] not in {'NSPrivacyCollectedDataType'+name for name in names}]
  return fixture
+# The source manifest targets optional tips, not subscriptions or attachments.
+free={key:False for key in m.FREE_DISABLED}
+free.update(IOS_SANDBOX_BILLING="NO",NSCameraUsageDescription="品番を読み取ります")
+plain=without('PurchaseHistory')
+assert m.free_launch_checks(free,plain)==[]
+assert m.free_launch_checks(free,manifest)
+tips=dict(free,OUCHI_RELEASE_TIPS_ENABLED=True,OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED=True,
+          OUCHI_PURCHASE_DISCLOSURES_REVIEWED=True,SKIncludeConsumableInAppPurchaseHistory=True,
+          OUCHI_SANDBOX_REVIEW_SERVER=False,OUCHI_RELEASE_PURCHASE_ENVIRONMENT="Production")
+assert not m.free_launch_checks(tips,manifest,tips_only=True)
+for profile,fixture,mode in [(free,plain,False),(tips,manifest,True)]:
+ for flag in profile:
+  for value in [profile[flag] is not True,"$(UNRESOLVED)",None,0,1]:
+   assert m.free_launch_checks({**profile,flag:value},fixture,tips_only=mode),flag
+  assert m.free_launch_checks({k:v for k,v in profile.items() if k!=flag},fixture,tips_only=mode)
+for missing in [plain,without("DeviceID"),None]:
+ assert m.free_launch_checks(tips,missing,tips_only=True)
+assert m.collection_privacy_checks(manifest,{"OUCHI_ATTACHMENTS_ENABLED":True})
+item=copy.deepcopy(manifest["NSPrivacyCollectedDataTypes"][0])
+item["NSPrivacyCollectedDataType"]="NSPrivacyCollectedDataTypePhotosorVideos"
+manifest["NSPrivacyCollectedDataTypes"].append(item)
+assert m.free_launch_checks(tips,manifest,tips_only=True)
+assert len(m.free_launch_checks(free,manifest))==2
 for flag,category in [('OUCHI_ATTACHMENTS_ENABLED','PhotosorVideos'),('OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED','PurchaseHistory'),('OUCHI_RELEASE_TIPS_ENABLED','PurchaseHistory'),('OUCHI_NATIVE_PUSH_ENABLED','DeviceID'),('OUCHI_APP_ATTEST_REGISTRATION_ENABLED','DeviceID'),('OUCHI_CLOSURE_REVIEW_ENABLED','DeviceID'),('OUCHI_CLOSURE_PROGRESS_ENABLED','DeviceID'),('OUCHI_CLOSURE_READ_CUSTODY_ENABLED','DeviceID'),('OUCHI_CLOSURE_LOCAL_CLEANUP_ENABLED','DeviceID')]:
  assert m.collection_privacy_checks(manifest,{flag:True})==[]
  assert m.collection_privacy_checks(without(category),{flag:False})==[]

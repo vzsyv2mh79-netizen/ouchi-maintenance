@@ -173,6 +173,7 @@ actor ClosureRootAuthFixture {
     func removeDelivered(_ identifiers: [String]) { precondition(identifiers.isEmpty) }
 }
 @MainActor final class ClosureRootReminderPreferences: LocalReminderPreferences {
+    var localDelays: Data?
     var account: UUID?
 }
 #endif

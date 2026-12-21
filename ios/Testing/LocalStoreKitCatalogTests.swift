@@ -167,7 +167,7 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         return window
     }
-    @MainActor private func releaseStore(_ fixture: ReleaseBillingHTTPFixture, window: NSWindow, allowPurchases: Bool = false, offer: SubscriptionOfferDisclosure? = nil) async throws -> NativeStore {
+    @MainActor private func releaseStore(_ fixture: ReleaseBillingHTTPFixture, window: NSWindow, allowPurchases: Bool = false, tipsOnly: Bool = false, offer: SubscriptionOfferDisclosure? = nil) async throws -> NativeStore {
         let householdFixture = NativeReviewFixture()
         let configuration = try CloudConfiguration(url: URL(string: "https://aaaaaaaaaaaaaaaaaaaa.supabase.co")!,
                                                    publishableKey: "sb_publishable_synthetic_review_only")
@@ -177,7 +177,7 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         XCTAssertTrue(restored)
         let billing = BillingAPI(environment: .sandbox, transport: { try await fixture.reply($0) })
         return try NativeStore(localStoreKitWindow: window, household: household, session: session, billing: billing,
-                               account: NativeReviewFixture.account, allowPurchases: allowPurchases,
+                               account: NativeReviewFixture.account, allowPurchases: allowPurchases, tipsOnly: tipsOnly,
                                attachments: offer == nil ? nil : AttachmentAPI(transport: { try await fixture.reply($0) }), offer: offer)
     }
     private func capacityOffer(bytes: Int64 = 104857600) throws -> SubscriptionOfferDisclosure {
@@ -326,6 +326,62 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         XCTAssertFalse(unfinished)
         withExtendedLifetime(session) {}
     }
+    @MainActor func testSlowTipRecoveryDoesNotBlockFreeFeaturesOrReplaceANewerCheck() async throws {
+        let session = try await disposableSession(), window = fixtureWindow(), fixture = ReleaseBillingHTTPFixture()
+        defer { window.close() }
+        let store = try await releaseStore(fixture, window: window, allowPurchases: true, tipsOnly: true)
+        defer { store.releasePurchases.stopObserving() }
+        await fixture.blockNextRead()
+        await store.recoverPurchasesOnForeground()
+        for _ in 0..<200 {
+            if await fixture.blocked { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let blocked = await fixture.blocked
+        XCTAssertTrue(blocked)
+        XCTAssertFalse(store.busy)
+        XCTAssertFalse(store.releasePurchaseSalesAvailable(subscription: false))
+        await store.loadReleasePurchaseState()
+        XCTAssertTrue(store.releasePurchaseSalesAvailable(subscription: false))
+        await fixture.setPremium(true)
+        await fixture.resumeRead()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(store.releaseEntitlement?.plan, .free)
+        XCTAssertTrue(session.allTransactions().isEmpty)
+        XCTAssertFalse(store.busy)
+    }
+
+    @MainActor func testReviewTipRoutingRequiresExactStoreAndBundle() throws {
+        let bundle = "jp.ouchi.maintenance"
+        XCTAssertEqual(try PurchaseManager.tipEnvironment(.sandbox, bundleID: bundle), .sandbox)
+        XCTAssertEqual(try PurchaseManager.tipEnvironment(.production, bundleID: bundle), .production)
+        XCTAssertThrowsError(try PurchaseManager.tipEnvironment(.xcode, bundleID: bundle))
+        XCTAssertThrowsError(try PurchaseManager.tipEnvironment(.sandbox, bundleID: "other"))
+    }
+
+    @MainActor func testTipsOnlyOfferExcludesPlansAndKeepsAllFunctionsFree() async throws {
+        let session = try await disposableSession(), window = fixtureWindow(), fixture = ReleaseBillingHTTPFixture()
+        defer { window.close() }
+        let store = try await releaseStore(fixture, window: window, allowPurchases: true, tipsOnly: true)
+        defer { store.releasePurchases.stopObserving() }
+        await store.loadReleasePurchaseState()
+        await store.loadReleasePurchaseProducts()
+        XCTAssertTrue(store.tipsOnlyConfigured)
+        // Calling the manager directly must still exclude subscription products and restore.
+        try await store.releasePurchases.load()
+        do {
+            _ = try await store.releasePurchases.restore(account: ReleaseBillingHTTPFixture.epoch)
+            XCTFail("A consumable-only purchase screen cannot restore plans")
+        } catch PurchaseManager.PurchaseError.notConfigured {}
+        XCTAssertFalse(store.releasePurchaseSalesAvailable(subscription: true))
+        XCTAssertEqual(Set(store.releasePurchases.products.map(\.id)), Set(StoreProductCatalogPolicy.tips))
+        let tip = try XCTUnwrap(store.releasePurchases.products.first)
+        await store.purchaseReleaseProduct(tip)
+        XCTAssertEqual(store.releaseEntitlement?.plan, .free)
+        XCTAssertTrue(store.message?.contains("チップの保存") == true)
+        XCTAssertEqual(session.allTransactions().count, 1)
+    }
+
     @MainActor func testReleasePurchaseDisabledGateNeverStartsApplePurchase() async throws {
         let session = try await disposableSession(), window = fixtureWindow(), fixture = ReleaseBillingHTTPFixture()
         defer { window.close() }

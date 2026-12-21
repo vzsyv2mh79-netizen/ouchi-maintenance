@@ -54,3 +54,8 @@ test('every supported enum string survives backup round trip', () => {
     }
   }
 });
+test('live family identity and undo permission never travel with an exported record', () => {
+  const live = structuredClone(data);
+  live.history[0].activity = {person:'Family',minute:'09:01',canUndo:true};
+  assert.deepEqual(JSON.parse(encodeBackup(live)).data, data);
+});

@@ -18,7 +18,7 @@ host = ref('host-source','LocalStoreKitHost.swift','sourcecode.swift')
 tests = ref('tests-source','LocalStoreKitCatalogTests.swift','sourcecode.swift')
 catalog = ref('catalog','OuchiLocal.storekit','text')
 purchase = ref('purchase-source','../OuchiMaintenance/PurchaseManager.swift','sourcecode.swift')
-native_sources = [ref('native-'+name, '../OuchiMaintenance/'+name+'.swift','sourcecode.swift') for name in ['NativeStore','KeychainSessionStorage','LocalReminders','NativeReviewFixture','DeletionReadCredentialVault','AccountClosureReviewVault']]
+native_sources = [ref('native-'+name, '../OuchiMaintenance/'+name+'.swift','sourcecode.swift') for name in ['NativeStore','KeychainSessionStorage','LocalReminders','NativeReviewFixture','DeletionReadCredentialVault','AccountClosureReviewVault','HomeManagementIntentVault']]
 # Extract the actual shipping tip view; only visibility differs in the test module.
 ui_source = (root.parent/'OuchiMaintenance/NativeRootView.swift').read_text()
 ui_start = ui_source.index('private struct ReleaseTipPurchaseSection: View {')
@@ -44,7 +44,8 @@ test_sources=phase('test-sources','PBXSourcesBuildPhase',[tests,purchase,*native
 core_build=obj('core-link','PBXBuildFile',productRef=core)
 test_frameworks=obj('test-frameworks','PBXFrameworksBuildPhase',buildActionMask=2147483647,files=[core_build],runOnlyForDeploymentPostprocessing=0)
 test_resources=phase('test-resources','PBXResourcesBuildPhase',[catalog])
-common={'SDKROOT':'macosx','MACOSX_DEPLOYMENT_TARGET':'15.2','SWIFT_VERSION':'6.0','CODE_SIGNING_ALLOWED':'NO','ENABLE_APP_SANDBOX':'NO','ENABLE_HARDENED_RUNTIME':'NO','GENERATE_INFOPLIST_FILE':'YES','PRODUCT_NAME':'$(TARGET_NAME)','CLANG_ENABLE_MODULES':'YES','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/../Frameworks','@loader_path/../Frameworks']}
+# Ad hoc signing lets the local StoreKit daemon identify this disposable host. No Apple team.
+common={'SDKROOT':'macosx','MACOSX_DEPLOYMENT_TARGET':'15.2','SWIFT_VERSION':'6.0','CODE_SIGNING_ALLOWED':'YES','CODE_SIGN_IDENTITY':'-','DEVELOPMENT_TEAM':'','ENABLE_APP_SANDBOX':'NO','ENABLE_HARDENED_RUNTIME':'NO','GENERATE_INFOPLIST_FILE':'YES','PRODUCT_NAME':'$(TARGET_NAME)','CLANG_ENABLE_MODULES':'YES','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/../Frameworks','@loader_path/../Frameworks']}
 def configs(name, extra):
     ids=[]
     for configuration in ['Debug','Release']:

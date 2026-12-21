@@ -1,7 +1,7 @@
 {
   "status": "source_inventory_not_final_app_store_answers",
-  "sourceHead": "efaf0970597993d8a8564e1088cc2f62f9c9942f",
-  "checkedAt": "2026-12-20",
+  "sourceHead": "6072072599f7922d5a3895838aadedf958406f84",
+  "checkedAt": "2026-12-21",
   "interpretation": "Apple collection includes data transmitted off-device and retained beyond real-time servicing, including app-functionality and third-party processing. A required-reason manifest is not proof of no personal data collection.",
   "currentManifestCategories": [
     {
@@ -47,21 +47,8 @@
       ]
     },
     {
-      "type": "NSPrivacyCollectedDataTypePhotosorVideos",
-      "data": "user-selected image upload; PDF warranty content also needs Other User Content",
-      "purpose": "app functionality",
-      "linked": true,
-      "tracking": false,
-      "evidence": [
-        "ios/OuchiCore/AttachmentImagePreparation.swift",
-        "ios/OuchiMaintenance/NativeRootView.swift: photo/warranty section",
-        "docs/ATTACHMENT-SERVICE-RELEASE.md"
-      ],
-      "gate": "formal upload/storage service and submitted-build configuration, shared-access limits, image/PDF retention and processors must be verified"
-    },
-    {
       "type": "NSPrivacyCollectedDataTypePurchaseHistory",
-      "data": "verified Apple purchase/renewal/tip/restore transaction history linked by account token",
+      "data": "Apple consumable tip verification, pending transaction delivery and refund history linked to an account token",
       "purpose": "app functionality",
       "linked": true,
       "tracking": false,
@@ -138,7 +125,7 @@
     "https://developer.apple.com/documentation/technotes/tn3184-adding-data-collection-details-to-your-privacy-manifest",
     "https://developer.apple.com/documentation/bundleresources/describing-data-use-in-privacy-manifests"
   ],
-  "workingTreeAddition": "Reconcile the seven source declarations. Separate public policy visibility from sales. The earlier signed build review below is historical.",
+  "workingTreeAddition": "Free features with optional consumable tips. Six categories including purchase history and DeviceID for recovery and account closure. No subscriptions or attachment storage. Camera frames stay on device. Confirmed model numbers sent for lookup or saved as household content need separate review. New live completions link an account to an event and Tokyo time. No family name is persisted in the live activity field of offline copies or exports.",
   "officialReviewDate": "2026-10-13",
   "requiredReasonAPIReview": {
     "status": "source_unsigned_release_and_signed_distribution_manifest_verified",
@@ -172,5 +159,20 @@
     "source": "https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype",
     "unsignedReleaseBundleManifestMatchesSource": true,
     "signedDistributionBundleManifestMatchesSource": true
-  }
+  },
+  "disabledCategoriesForLaterReview": [
+    {
+      "type": "NSPrivacyCollectedDataTypePhotosorVideos",
+      "data": "user-selected image upload; PDF warranty content also needs Other User Content",
+      "purpose": "app functionality",
+      "linked": true,
+      "tracking": false,
+      "evidence": [
+        "ios/OuchiCore/AttachmentImagePreparation.swift",
+        "ios/OuchiMaintenance/NativeRootView.swift: photo/warranty section",
+        "docs/ATTACHMENT-SERVICE-RELEASE.md"
+      ],
+      "gate": "formal upload/storage service and submitted-build configuration, shared-access limits, image/PDF retention and processors must be verified"
+    }
+  ]
 }

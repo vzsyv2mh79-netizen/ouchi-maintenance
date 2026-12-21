@@ -45,6 +45,23 @@ export function billingConfiguration(){
  return {url,key,bundleId,certificates,storage:storage??'sandbox-legacy',environment,appAppleId};
 }
 export function billingDatabase(config:Pick<NonNullable<ReturnType<typeof billingConfiguration>>,'url'|'key'>, signal?:AbortSignal){return createClient(config.url,config.key,{auth:{persistSession:false,autoRefreshToken:false},global:{fetch:createBillingFetch(10000,signal)}});}
+// Independent offer switch. Never grants access or replaces transaction verification.
+export function tipSalesEnabled(config:NonNullable<ReturnType<typeof billingConfiguration>>){
+ return process.env.OUCHI_TIP_SALES_ENABLED==='true' && process.env.VERCEL_ENV==='production' &&
+  config.environment==='Production' && config.storage==='verified-ledger' &&
+  config.bundleId==='jp.ouchi.maintenance' && config.appAppleId===6823150600;
+}
+
+// A separate, explicitly enabled Sandbox verifier on the public origin.
+// No production transaction or subscription route falls back to this verifier.
+export function reviewTipConfiguration(){
+ const base=billingConfiguration();
+ if(process.env.OUCHI_REVIEW_TIPS_ENABLED!=='true'||process.env.VERCEL_ENV!=='production'||
+    !base||base.environment!=='Production'||base.storage!=='verified-ledger'||
+    base.appAppleId!==6823150600||base.bundleId!=='jp.ouchi.maintenance')return null;
+ return {...base,environment:'Sandbox' as const,appAppleId:undefined};
+}
+
 export function billingVerifier(config:NonNullable<ReturnType<typeof billingConfiguration>>){return new SignedDataVerifier(config.certificates,true,config.environment==='Production'?Environment.PRODUCTION:Environment.SANDBOX,config.bundleId,config.appAppleId);}
 export async function verifyBillingTransaction(jws:string,config:NonNullable<ReturnType<typeof billingConfiguration>>){
  const value=await billingVerifier(config).verifyAndDecodeTransaction(jws);

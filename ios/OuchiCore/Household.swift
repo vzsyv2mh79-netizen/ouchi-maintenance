@@ -55,6 +55,22 @@ public struct CareTask: Codable, Identifiable, Sendable {
     }
 }
 public struct CareHistory: Codable, Identifiable, Sendable {
+    public struct Activity: Decodable, Sendable {
+        public let person: String
+        public let minute: String
+        public let canUndo: Bool
+    }
+    // Live presentation only. Never persist another member's name or an undo indicator.
+    public let activity: Activity?
+    private enum CodingKeys: String, CodingKey { case id, taskId, productId, completedAt, note, activity }
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(taskId, forKey: .taskId)
+        try fields.encode(productId, forKey: .productId)
+        try fields.encode(completedAt, forKey: .completedAt)
+        try fields.encodeIfPresent(note, forKey: .note)
+    }
     public let id: String
     public let taskId: String
     public let productId: String
@@ -74,7 +90,9 @@ public struct Household: Codable, Sendable {
     }
     public func history(in home: String) -> [CareHistory] {
         let ids = Set(products(in: home).map(\.id))
-        return history.filter { ids.contains($0.productId) }.sorted { $0.completedAt > $1.completedAt }
+        return history.filter { ids.contains($0.productId) }.sorted {
+            ($0.completedAt, $0.activity?.minute ?? "") > ($1.completedAt, $1.activity?.minute ?? "")
+        }
     }
     public func export() throws -> Data {
         let encoder = JSONEncoder()

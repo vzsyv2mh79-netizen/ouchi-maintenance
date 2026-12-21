@@ -9,6 +9,7 @@ struct NativeRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("ouchi.appearance") private var preferredAppearance = "system"
     @State private var selectedTab = 0
+    @State private var returningFromBackground = false
     var body: some View {
         let presentedMessage = store.message
         let presentedMessageRevision = store.messageRevision
@@ -37,7 +38,16 @@ struct NativeRootView: View {
         }
         .preferredColorScheme(preferredAppearance == "dark" ? .dark : preferredAppearance == "light" ? .light : nil)
         .task(id: scenePhase) {
-            if scenePhase == .active { await store.recoverPurchasesOnForeground() }
+            if scenePhase == .background { returningFromBackground = true }
+            if scenePhase == .active {
+                if returningFromBackground, store.signedIn, !store.busy {
+                    returningFromBackground = false
+                    await store.reload()
+                    // A successful household reload already schedules release tip recovery.
+                    if store.tipsOnlyConfigured && !store.showingOfflineSnapshot { return }
+                }
+                await store.recoverPurchasesOnForeground()
+            }
         }
         .tint(appearance == .dark
             ? Color(red: 0.502, green: 0.839, blue: 0.667)
@@ -111,7 +121,7 @@ private struct LocalRegistrationClosureRecoveryView: View {
         Form {
             Section("この端末の未完了処理") {
                 Text("アプリを閉じた際に残った、端末登録の終了記録を確認します。ログイン情報が残っている場合は実行できません。")
-                Text("端末登録の情報だけを整理します。サーバー側の退会申請、記録の削除、Appleの定期購入の解約は行いません。")
+                Text("端末登録の情報だけを整理します。サーバー側の退会申請や記録の削除は行いません。")
                 Button("終了記録を再確認") { Task { await store.loadLocalRegistrationClosures() } }
                     .disabled(store.busy)
                 Button("ログイン画面へ戻る") { dismiss() }.disabled(store.busy)
@@ -327,10 +337,26 @@ private struct CareList: View {
                             WrappingCareText(text: data.products.first(where: { $0.id == task.productId })?.name ?? "製品")
                                 .padding(.vertical, 8)
                             WrappingCareText(text: "次回 \(task.nextDueAt)")
+                            if let day = task.lastCompletedAt, !store.showingOfflineSnapshot,
+                               let info = data.history.first(where: { $0.taskId == task.id && $0.completedAt == day })?.activity {
+                                WrappingCareText(text: "前回 \(day) \(info.minute) ・ \(info.person)", style: .caption1, secondary: true)
+                            }
                             WrappingCareText(text: "\(task.intervalDays)日ごと", style: .caption1)
                             WrappingCareText(text: task.sourceKind, style: .caption1, secondary: true)
                             if let note = task.sourceNote, !note.isEmpty {
                                 WrappingCareText(text: note, style: .caption1)
+                            }
+                            if store.remindersEnabled && !store.sandboxBillingConfigured && !store.showingOfflineSnapshot,
+                               task.nextDueAt <= CareSchedule.day(Date()) {
+                                Menu {
+                                    Button("明日から") { Task { await store.snooze(task, choice: .tomorrow) } }
+                                    Button("次の土曜日から") { Task { await store.snooze(task, choice: .saturday) } }
+                                    if store.snoozedUntil(task) != nil {
+                                        Button("延期を解除") { Task { await store.snooze(task, choice: nil) } }
+                                    }
+                                } label: {
+                                    Label(store.snoozedUntil(task).map { "通知を再開：\($0)" } ?? "この端末の通知を延期", systemImage: "bell.badge")
+                                }.disabled(store.busy)
                             }
                             Button("完了を記録") { Task { await store.complete(task) } }
                                 .buttonStyle(.borderless)
@@ -373,6 +399,7 @@ private struct ApplianceList: View {
 }
 
 private struct HistoryList: View {
+    @State private var pendingUndo: CareHistory?
     @EnvironmentObject private var store: NativeStore
     var body: some View {
         NavigationStack {
@@ -382,11 +409,30 @@ private struct HistoryList: View {
                     ForEach(data.history(in: store.homeID)) { history in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(data.tasks.first(where: { $0.id == history.taskId })?.name ?? "お手入れ")
-                            Text(history.completedAt).font(.caption).foregroundStyle(.secondary)
+                            Text(data.products.first(where: { $0.id == history.productId })?.name ?? "製品")
+                                .font(.subheadline)
+                            if let activity = history.activity, !store.showingOfflineSnapshot {
+                                Text("\(history.completedAt) \(activity.minute) ・ \(activity.person)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if activity.canUndo {
+                                    Button("完了を取り消す") { pendingUndo = history }
+                                        .buttonStyle(.borderless).disabled(store.busy)
+                                }
+                            } else {
+                                Text(history.completedAt).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
             }.navigationTitle("履歴").modifier(AdaptiveNavigationTitle()).refreshable { await store.reload() }
+            .confirmationDialog("この完了を取り消しますか？", isPresented: Binding(
+                get: { pendingUndo != nil }, set: { if !$0 { pendingUndo = nil } }
+            ), titleVisibility: .visible, presenting: pendingUndo) { item in
+                Button("完了前の予定に戻す", role: .destructive) { Task { await store.undoCompletion(item) } }
+                Button("キャンセル", role: .cancel) {}
+            } message: { item in
+                Text("\(item.completedAt)の完了を取り消すと、家族の予定にも反映されます。完了から10分以内で、その後に変更がない場合のみ戻せます。")
+            }
         }
     }
 }
@@ -403,7 +449,17 @@ private struct NativeSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                if store.releasePurchaseRecoveryConfigured {
+                if store.tipsOnlyConfigured {
+                    Section {
+                        NavigationLink {
+                            TipSupportView()
+                        } label: {
+                            Label("開発を応援する", systemImage: "heart")
+                        }.accessibilityIdentifier("ouchi.tips.entry")
+                    } footer: {
+                        Text("任意の一回払いです。応援しなくてもすべての機能を使えます。")
+                    }
+                } else if store.releasePurchaseRecoveryConfigured {
                     Section("プラン・開発を応援") {
                         NavigationLink("購入と契約の確認") { ReleasePurchaseRecoveryView() }
                     }
@@ -471,7 +527,7 @@ private struct NativeSettings: View {
                 } header: { Text("記録").foregroundStyle(Color(uiColor: .label)) }
                 Section("この端末のお手入れ通知") {
                     Toggle("朝9時に通知する", isOn: Binding(get: { store.remindersEnabled }, set: { value in Task { await store.setReminders(value) } })).disabled(store.busy || store.household == nil)
-                    Text("読み込んだ予定をもとに、次の30日間の通知を予約します。住まい名・製品名は通知に表示しません。アプリを開いて記録を更新すると予約も更新します。別端末での変更は、再読み込みするまで反映されません。").font(.caption)
+                    Text("読み込んだ予定をもとに、次の30日間の通知を予約します。住まい名・製品名は通知に表示しません。アプリを開いて記録を更新すると予約も更新します。「やること」から期限が来た項目の通知を明日や次の土曜日まで延期できます。家族の予定やWeb通知は変わりません。別端末での変更は、再読み込みするまで反映されません。").font(.caption)
                 }
                 Section("カレンダーでリマインド") {
                     Text("すべての住まいのお手入れ予定を午前9時、通知を前日の午前9時として書き出します。製品名・お手入れ名がファイルに含まれます。")
@@ -568,6 +624,7 @@ private struct ProductEditor: View {
     @State private var recordID = UUID().uuidString.lowercased()
     @State private var name = ""
     @State private var maker = ""
+    @State private var showingScanner = false
     @State private var model = ""
     @State private var category = "other-appliance"
     @State private var purchase = ""
@@ -600,6 +657,19 @@ private struct ProductEditor: View {
             }
             if initial == nil {
                 Section("品番から調べる") {
+                    Button { showingScanner = true } label: {
+                        Label("カメラで品番を読む", systemImage: "text.viewfinder")
+                    }
+                    .disabled(searching || manualReading || store.busy)
+                    .sheet(isPresented: $showingScanner) {
+                        LabelScanner { value in
+                            model = value
+                            candidates = []; candidate = nil; selected = []
+                            searchMessage = "品番を確認し、間違いがあれば修正してください。"
+                            showingScanner = false
+                        }
+                    }
+                    Text("手入力もできます。カメラの映像は端末内で処理し、保存・送信しません。").font(.caption)
                     Button(searching ? "公式情報を確認中…" : "候補を探す") {
                         let query = ProductLookup.normalize(model)
                         searching = true; searchMessage = nil; candidates = []
@@ -743,6 +813,7 @@ private struct TaskEditor: View {
     @Environment(\.dismiss) private var dismiss
     let productID: String
     let initial: CareTask?
+    @State private var baseline: CareTask?
     @State private var recordID = UUID().uuidString.lowercased()
     @State private var name = ""
     @State private var kind = "掃除"
@@ -789,6 +860,8 @@ private struct TaskEditor: View {
             }
             Button(store.busy ? "保存中…" : "保存") {
                 guard let dueDate else { return }
+                guard loaded, baseline?.id == initial?.id else { return }
+                let initial = baseline
                 let changed = initial == nil || name != initial?.name || kind != initial?.kind || Int(interval) != initial?.intervalDays
                 let value = CareTask(id: initial?.id ?? recordID, productId: productID,
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines), kind: kind, intervalDays: Int(interval) ?? 0,
@@ -796,7 +869,7 @@ private struct TaskEditor: View {
                     sourceKind: changed ? "ユーザー設定" : (initial?.sourceKind ?? "ユーザー設定"),
                     sourceUrl: initial?.sourceUrl, sourceNote: initial?.sourceNote,
                     sourceFrequency: changed ? nil : initial?.sourceFrequency)
-                Task { if await store.saveTask(value, creating: initial == nil) { dismiss() } }
+                Task { if await store.saveTask(value, creating: initial == nil, original: initial) { dismiss() } }
             }.disabled(store.busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || dueDate == nil)
             if initial != nil {
                 Section { Button("お手入れ項目を削除", role: .destructive) { deleting = true }.disabled(store.busy) }
@@ -810,6 +883,7 @@ private struct TaskEditor: View {
              guard !loaded else { return }; loaded = true
              referenceDate = Date()
              if let initial {
+                 baseline = initial
                  name = initial.name; kind = initial.kind; interval = String(initial.intervalDays)
                  selectedDate = CareSchedule.parse(initial.nextDueAt)
              }
@@ -917,6 +991,7 @@ private struct HelpInformation: View {
                 Text("お手入れが済んだら「完了」を押します。完了履歴と次回予定を確認してください。周期や次回予定は、お手入れ項目の編集で変更できます。")
             }
             Section("家族と共有する") {
+                Text("完了した人の表示名または管理者の表示と、完了日時が同じ住まいの家族に共有されます。")
                 Text("設定の「家族と共有」で、住まいの所有者が招待を作ります。家族は自分のおうちメンテアカウントでログインし、受け取った招待から参加します。ログイン用のパスワードを渡す必要はありません。")
                 Text("共有後は右上の住まいを確認してください。共有した記録の変更や削除は家族にも反映されます。別端末の変更が見えない場合は、通信できる状態で記録を再読み込みしてください。")
             }
@@ -933,9 +1008,13 @@ private struct HelpInformation: View {
             }
             Section("ログイン・購入の確認") {
                 Text("Web版とiPhone版は、同じおうちメンテアカウントでログインしてください。設定の「ログイン中」でメールアドレスを確認できます。Appleの購入に使うアカウントと、おうちメンテのログインは別です。")
-                Text("購入・契約の確認機能が利用できる場合は、設定の「購入と契約の確認」から再確認・復元できます。通信を確認し、購入をひもづけたおうちメンテアカウントで操作してください。結果が分からないときは、新しい購入を繰り返さず確認してください。")
-                Link("Appleの定期購入を確認・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
-                Text("解約しても既存の記録は削除しません。記録の閲覧・書き出しは引き続き利用できます。")
+                if store.tipsOnlyConfigured {
+                    Text("応援後に通信が途切れたときは、同じアカウントで「設定」→「開発を応援する」→「未完了の取引を再確認」を選んでください。もう一度購入する必要はありません。")
+                } else if store.releasePurchaseRecoveryConfigured {
+                    Text("設定の「購入と契約の確認」から再確認・復元できます。購入時のおうちメンテアカウントで操作してください。")
+                    Link("Appleの定期購入を確認・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                    Text("解約しても既存の記録は削除しません。記録の閲覧・書き出しは引き続き利用できます。")
+                }
             }
             Section("問い合わせ") {
                 if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
@@ -976,9 +1055,10 @@ private struct PrivacyInformation: View {
                 Text("認証とクラウドの記録保存にはSupabaseを使用します。確認メールとパスワード再設定のメールは、設定したメール配信サービスから送られます。")
             }
             Section("家族との共有") {
-                Text("招待で参加した家族は、共有した住まいの記録を閲覧・編集・削除できます。家族に共有する記録には、見せたくない情報を入力しないでください。")
+                Text("招待で参加した家族は、共有した住まいの記録を閲覧・編集・削除できます。完了の記録には表示名や管理者の表示と時刻が付く場合があります。家族に共有する記録には、見せたくない情報を入力しないでください。")
             }
             Section("品番と説明書の検索") {
+                Text("カメラは品番の読み取りを選んだときだけ使用します。映像は端末内で処理し、保存・送信しません。")
                 Text("検索時に品番をサーバーに送ります。必要に応じてメーカー公式サイトにも送ります。")
                 Text("説明書を読み取る際は、公式PDFのURLもサーバーに送ります。")
                 Text("品番やURLに個人情報を入力しないでください。検索した品番が通信の記録に残る場合があります。")
@@ -988,7 +1068,11 @@ private struct PrivacyInformation: View {
                     Text("登録したファイルは同じ住まいのメンバーも閲覧できます。画像に写った氏名や住所は残ります。PDFは文書の付加情報も含めて送信されます。不要な情報を隠してから登録してください。")
                 }
             }
-            if store.releasePurchaseRecoveryConfigured || store.sandboxBillingConfigured || store.sandboxRestoreConfigured {
+            if store.tipsOnlyConfigured {
+                Section("開発への応援") {
+                    Text("チップの確認、重複処理の防止、返金対応のため、Appleの商品・取引の識別子、日時、取引状況とアカウントに対応する識別子を照合します。運営者がカード番号を受け取ることはありません。")
+                }
+            } else if store.releasePurchaseRecoveryConfigured || store.sandboxBillingConfigured || store.sandboxRestoreConfigured {
                 Section("購入と復元") {
                     Text("利用権の確認と二重処理の防止のため、Appleの取引情報とアカウントに対応する購入用の識別子を照合します。カード番号は運営者が受け取りません。")
                     Text("解約後も記録を閲覧・書き出しできます。ログアウトや退会だけではAppleの定期購入は解約されません。")
@@ -1334,6 +1418,43 @@ private struct SandboxReminderSettingsView: View {
     }
 }
 
+private struct TipSupportView: View {
+    @EnvironmentObject private var store: NativeStore
+    @State private var checked = false
+    private func refresh() async {
+        checked = false
+        await store.loadReleasePurchaseState()
+        guard !Task.isCancelled else { return }
+        await store.loadReleasePurchaseProducts()
+        if !Task.isCancelled { checked = true }
+    }
+
+    var body: some View {
+        Form {
+            ReleaseTipPurchaseSection(purchases: store.releasePurchases)
+            Section("購入後に通信が途切れたら") {
+                Text("処理済みのチップは復元の対象外です。購入が保留中のときは承認をお待ちください。結果が不明なときは、再購入せずに未完了の取引を確認してください。")
+                Button("未完了の取引を再確認") { Task { await refresh() } }.disabled(store.busy)
+                if !checked { ProgressView("確認中") }
+                else if !store.busy && (store.releaseEntitlement == nil || store.releasePurchases.needsRetry) {
+                    Text("確認できませんでした。通信とログイン状態を確認してから、再度お試しください。").font(.caption)
+                } else if !store.busy {
+                    Text("未完了の取引の照会が終わりました。").font(.caption)
+                }
+            }
+            if let links = store.releasePurchaseDisclosureLinks {
+                Section("規約と問い合わせ") {
+                    Link("利用規約", destination: links.terms)
+                    Link("プライバシーポリシー", destination: links.privacy)
+                    Link("問い合わせ", destination: links.support)
+                }
+            }
+        }
+        .navigationTitle("開発を応援する").modifier(AdaptiveNavigationTitle())
+        .task { await refresh() }
+    }
+}
+
 private struct ReleasePurchaseRecoveryView: View {
     @EnvironmentObject private var store: NativeStore
     @Environment(\.dismiss) private var dismiss
@@ -1477,7 +1598,7 @@ private struct ReleaseTipPurchaseSection: View {
     @ObservedObject var purchases: PurchaseManager
     @State private var selected: Product?
     @State private var confirming = false
-    private let tipIDs = ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"]
+    private let tipIDs = StoreProductCatalogPolicy.tips
     private var tips: [Product] {
         tipIDs.compactMap { id in purchases.products.first { $0.id == id && $0.type == .consumable } }
     }
@@ -1485,15 +1606,17 @@ private struct ReleaseTipPurchaseSection: View {
     var body: some View {
         Section("開発を応援する") {
             Text("任意の一回払いです。機能の追加特典はなく、サブスクや自動更新にはなりません。応援しなくても無料の機能は使えます。")
-            if store.releasePurchaseEnvironment == .sandbox {
+            if store.currentPurchaseEnvironment == .sandbox {
                 Text("購入のテスト環境です。実際の請求はありません。")
             }
-            if !available {
-                Text("購入の準備が確認できません。契約状態を再確認してください。")
+            if store.busy && tips.isEmpty {
+                Text("ストアの価格を確認しています。")
+            } else if !available {
+                Text("現在は応援を受け付けていません。通信と購入状況をご確認ください。")
             } else if tips.isEmpty {
                 Text("ストアの価格を取得できていません。価格を確認するまで購入できません。")
             }
-            ForEach(tips, id: \.id) { product in
+            ForEach(available ? tips : [], id: \.id) { product in
                 Button("\(product.displayPrice)で応援する") { selected = product; confirming = true }
                     .disabled(store.busy || !available)
             }

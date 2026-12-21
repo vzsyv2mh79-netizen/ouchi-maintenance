@@ -4,6 +4,120 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
+    func testProductionTipsRequireSeparateConsentAndNeverUnlockPremium() throws {
+        func rights(_ tips: Bool?, plans: Bool = false, account: String = UUID().uuidString) throws -> VerifiedEntitlement {
+            var payload: [String: Any] = ["plan": "free", "environment": "Production",
+                                         "purchaseAccountToken": account, "salesEnabled": plans]
+            payload["tipSalesEnabled"] = tips
+            return try JSONDecoder().decode(VerifiedEntitlement.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let offer = try rights(true)
+        XCTAssertTrue(offer.canOffer(subscription: false, in: .production))
+        XCTAssertFalse(offer.canOffer(subscription: true, in: .production))
+        XCTAssertFalse(offer.canOffer(subscription: false, in: .sandbox))
+        XCTAssertFalse(offer.premiumIsCurrent(expectedEnvironment: .production))
+        XCTAssertFalse(try rights(nil, plans: true).canOffer(subscription: false, in: .production))
+        XCTAssertFalse(try rights(false).canOffer(subscription: false, in: .production))
+        XCTAssertFalse(try rights(true, account: "00000000-0000-0000-0000-000000000000").canOffer(subscription: false, in: .production))
+        XCTAssertEqual(StoreProductCatalogPolicy.requestedIDs(tips: true, subscriptions: false),
+                       ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"])
+    }
+
+    func testReviewTipTransportIsIsolatedFromSalesAndRestore() async throws {
+        let account = UUID()
+        let api = BillingAPI.reviewTips { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://ouchi-maintenance.vercel.app/api/billing/review-tips")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+            let response: Data
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: request.httpBody!), ["signedTransaction": "proof"])
+                response = Data(#"{"environment":"Sandbox","saved":true,"reviewTip":true}"#.utf8)
+            } else {
+                XCTAssertEqual(request.httpMethod, "GET")
+                response = try JSONSerialization.data(withJSONObject: ["plan":"free","environment":"Sandbox",
+                    "salesEnabled":false, "reviewTipsEnabled":true, "purchaseAccountToken":account.uuidString])
+            }
+            return (response, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let rights = try await api.entitlement(token: "synthetic")
+        XCTAssertTrue(rights.canOffer(subscription: false, in: .sandbox))
+        XCTAssertFalse(rights.canOffer(subscription: true, in: .sandbox))
+        XCTAssertFalse(rights.canOffer(subscription: false, in: .production))
+        try await api.submit(signedTransaction: "proof", token: "synthetic")
+        do { _ = try await api.requestRecovery(token: "synthetic"); XCTFail() }
+        catch { XCTAssertEqual(error as? CloudError, .invalidInput) }
+    }
+
+    func testReviewTipsRejectWrongEnvironmentAndOrdinaryAcknowledgments() async throws {
+        for patch: [String: Any] in [["environment":"Production"],["plan":"premium"],["reviewTipsEnabled":false],
+                                   ["salesEnabled":true],["tipSalesEnabled":true],["purchaseAccountToken":NSNull()]] {
+            var json: [String: Any] = ["plan":"free", "environment":"Sandbox", "salesEnabled":false,
+                                       "reviewTipsEnabled":true,"purchaseAccountToken":UUID().uuidString]
+            json.merge(patch) { _, value in value }
+            let data = try JSONSerialization.data(withJSONObject: json)
+            let api = BillingAPI.reviewTips { request in
+                (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do { _ = try await api.entitlement(token: "synthetic"); XCTFail() }
+            catch { XCTAssertEqual(error as? CloudError, .malformedResponse) }
+        }
+        for payload in [#"{"saved":true,"environment":"Production","reviewTip":true}"#,
+                        #"{"saved":true,"environment":"Sandbox"}"#,
+                        #"{"saved":false,"environment":"Sandbox","reviewTip":true}"#] {
+            let api = BillingAPI.reviewTips { request in
+                (Data(payload.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do { try await api.submit(signedTransaction: "proof", token: "synthetic"); XCTFail() }
+            catch { XCTAssertEqual(error as? CloudError, .malformedResponse) }
+        }
+    }
+
+    func testScannerOnlyOffersPlausibleModelTokens() {
+        XCTAssertEqual(ProductLookup.scannedModels("品番：ＫＩ － ＲＸ７５ ki-rx75"), ["KI-RX75"])
+        XCTAssertEqual(ProductLookup.scannedModels("ADW-L40B(W) / VC-CLW33(C)"), ["ADW-L40B(W)", "VC-CLW33(C)"])
+        XCTAssertEqual(ProductLookup.scannedModels("製造番号 ABC123\nS/N XYZ456\nuser12@example.org\n090-1234-5678"), [])
+        XCTAssertEqual(ProductLookup.scannedModels("AB-O00"), ["AB-O00"])
+    }
+
+    func testLiveAttributionNeverEntersBackupOrOfflineCache() throws {
+        let raw = #"{"id":"h","taskId":"t","productId":"p","completedAt":"2026-10-17","activity":{"person":"Family","minute":"14:30","canUndo":true}}"#
+        let item = try JSONDecoder().decode(CareHistory.self, from: Data(raw.utf8))
+        XCTAssertEqual(item.activity?.person, "Family")
+        XCTAssertEqual(item.activity?.canUndo, true)
+        let stored = try JSONEncoder().encode(item)
+        XCTAssertFalse(String(decoding: stored, as: UTF8.self).contains("Family"))
+        XCTAssertNil(try JSONDecoder().decode(CareHistory.self, from: stored).activity)
+    }
+
+    func testUndoOnlySubmitsHistoryIdentifier() async throws {
+        let id = UUID().uuidString
+        let api = HouseholdAPI(config: try config()) { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/rest/v1/rpc/undo_maintenance_completion")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+            XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: request.httpBody!), ["history_id":id])
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
+        }
+        try await api.undoCompletion(historyID: id, token: "synthetic")
+        do { try await api.undoCompletion(historyID: "bad", token: "synthetic"); XCTFail() }
+        catch { XCTAssertEqual(error as? CloudError, .invalidInput) }
+    }
+
+    func testStaleTaskEditsCannotResetSharedCompletion() async throws {
+        let item = CareTask(id: UUID().uuidString, productId: UUID().uuidString, name: "フィルター掃除", kind: "掃除",
+            intervalDays: 7, lastCompletedAt: nil, nextDueAt: "2026-10-17", sourceKind: "ユーザー設定",
+            sourceUrl: nil, sourceNote: nil, sourceFrequency: nil)
+        let api = HouseholdAPI(config: try config()) { req in
+            XCTAssertEqual(req.httpMethod, "PATCH")
+            XCTAssertTrue(req.url!.query!.contains("lastCompletedAt=is.null&nextDueAt=eq.2026-10-17&intervalDays=eq.7"))
+            return (Data("[]".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        do { try await api.saveTask(item, creating: false, original: item, token: "synthetic"); XCTFail() }
+        catch { XCTAssertNotNil(error as? CloudError) }
+        let day = try XCTUnwrap(CareSchedule.parse("2026-10-16"))
+        XCTAssertThrowsError(try CareSnooze(task: item, choice: .tomorrow, now: day))
+    }
+
     func testNewTasksFollowIntervalAcrossTokyoMidnightLeapDayAndNewYear() throws {
         let clock = ISO8601DateFormatter()
         for (stamp, interval, day) in [

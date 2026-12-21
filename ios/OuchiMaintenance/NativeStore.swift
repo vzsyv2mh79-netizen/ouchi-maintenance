@@ -255,29 +255,39 @@ struct FormalChannelSelection {
     private var attachmentExportGeneration = 0
     @Published private(set) var report: MaintenanceReport?
     let purchases = PurchaseManager()
-    lazy var releasePurchases: PurchaseManager = {
+    @Published private var activeTipEnvironment: BillingEnvironment?
+    private let reviewTipPurchases = PurchaseManager(environment: .sandbox, tipsOnly: true)
+    private lazy var defaultReleasePurchases: PurchaseManager = {
         #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
         if let releaseFixturePurchases { return releaseFixturePurchases }
         #endif
-        return PurchaseManager(environment: releasePurchaseEnvironment ?? .production)
+        return PurchaseManager(environment: releasePurchaseEnvironment ?? .production, tipsOnly: tipsOnlyConfigured)
     }()
+    var releasePurchases: PurchaseManager {
+        activeTipEnvironment == .sandbox ? reviewTipPurchases : defaultReleasePurchases
+    }
+    var currentPurchaseEnvironment: BillingEnvironment? {
+        activeTipEnvironment ?? releasePurchaseEnvironment
+    }
     #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
     private var releaseFixturePurchases: PurchaseManager?
     private var releaseFixtureBilling: BillingAPI?
     private var releaseFixtureAttachments: AttachmentAPI?
     private var releaseFixtureOffer: SubscriptionOfferDisclosure?
     private var releaseFixturePurchasesEnabled = false
-    init(localStoreKitWindow: NSWindow, household: HouseholdAPI, session: SessionController, billing: BillingAPI, account: UUID, allowPurchases: Bool = false,
+    private var releaseFixtureTipsOnly = false
+    init(localStoreKitWindow: NSWindow, household: HouseholdAPI, session: SessionController, billing: BillingAPI, account: UUID, allowPurchases: Bool = false, tipsOnly: Bool = false,
          attachments: AttachmentAPI? = nil, offer: SubscriptionOfferDisclosure? = nil) throws {
         guard Bundle.main.bundleIdentifier == "dev.ouchi.review.storekit.catalog",
               Bundle(for: NativeStore.self).bundleIdentifier == "dev.ouchi.review.storekit.catalog.tests",
               billing.environment == .sandbox, account == NativeReviewFixture.account,
               (attachments == nil) == (offer == nil) else { throw CloudError.unavailable }
         api = household; self.session = session; isolatedDevelopmentEnabled = false
-        releaseFixturePurchases = try PurchaseManager(localStoreKitFixtureWindow: localStoreKitWindow)
+        releaseFixturePurchases = try PurchaseManager(localStoreKitFixtureWindow: localStoreKitWindow, tipsOnly: tipsOnly)
         releaseFixtureBilling = billing
         releaseFixtureAttachments = attachments; releaseFixtureOffer = offer
         releaseFixturePurchasesEnabled = allowPurchases
+        releaseFixtureTipsOnly = tipsOnly
         isUIReviewSample = true; snapshotAccount = account; signedIn = true
     }
     func replaceReleaseFixtureBinding() throws {
@@ -287,6 +297,8 @@ struct FormalChannelSelection {
     #endif
     @Published private(set) var releaseEntitlement: VerifiedEntitlement?
     @Published private(set) var releaseAttachmentCapacity: AttachmentAPI.Usage?
+    private var purchaseReadID = UUID()
+    private var tipRecovery: Task<Void, Never>?
     private var releasePurchaseEpoch: UUID?
     private var releaseBillingAccount: UUID?
     private var billingAccount: UUID?
@@ -1379,23 +1391,26 @@ struct FormalChannelSelection {
     }
     func releaseNewPurchaseConfigured(subscription: Bool) -> Bool {
         #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
-        if releaseFixtureBilling != nil { return releaseFixturePurchasesEnabled }
+        if releaseFixtureBilling != nil { return releaseFixturePurchasesEnabled && !(subscription && releaseFixtureTipsOnly) }
         #endif
         guard releasePurchaseEnvironment != nil, releasePurchaseDisclosureLinks != nil else { return false }
         if subscription && releaseSubscriptionDisclosure == nil { return false }
         let key = subscription ? "OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED" : "OUCHI_RELEASE_TIPS_ENABLED"
         return Bundle.main.infoDictionary?[key] as? Bool == true
     }
+    var tipsOnlyConfigured: Bool {
+        releaseNewPurchaseConfigured(subscription: false) && !releaseNewPurchaseConfigured(subscription: true)
+    }
     func releasePurchaseSalesAvailable(subscription: Bool) -> Bool {
         guard releaseNewPurchaseConfigured(subscription: subscription), signedIn,
-              let environment = releasePurchaseEnvironment, let rights = releaseEntitlement,
+              let environment = currentPurchaseEnvironment, let rights = releaseEntitlement,
               rights.environment == environment.rawValue,
               rights.purchaseAccountToken == releasePurchaseEpoch,
               releasePurchaseEpoch != nil, let account = releaseBillingAccount, account == snapshotAccount else { return false }
         if subscription, let offer = releaseSubscriptionDisclosure {
             guard let usage = releaseAttachmentCapacity, offer.matchesCapacity(usage) else { return false }
         }
-        return environment == .sandbox || rights.salesEnabled
+        return rights.canOffer(subscription: subscription, in: environment)
     }
     func loadReleasePurchaseProducts() async {
         guard !busy, signedIn, releaseEntitlement != nil,
@@ -1403,7 +1418,7 @@ struct FormalChannelSelection {
         busy = true
         let expected = generation, revision = accountBindingRevision
         defer { if expected == generation { busy = false } }
-        if let offer = releaseSubscriptionDisclosure {
+        if releaseNewPurchaseConfigured(subscription: true), let offer = releaseSubscriptionDisclosure {
             releaseAttachmentCapacity = nil
             do {
                 guard let session, let account = releaseBillingAccount else { throw CloudError.authenticationRequired }
@@ -1423,7 +1438,10 @@ struct FormalChannelSelection {
             }
         }
         guard !Task.isCancelled, expected == generation, revision == accountBindingRevision else { return }
-        do { try await releasePurchases.load() }
+        do {
+            try await releasePurchases.load(tips: releasePurchaseSalesAvailable(subscription: false),
+                                            subscriptions: releaseNewPurchaseConfigured(subscription: true))
+        }
         catch {
             if !Task.isCancelled, expected == generation, revision == accountBindingRevision {
                 message = "ストアの価格を取得できません。通信を確認し、再度お試しください。"
@@ -1436,7 +1454,7 @@ struct FormalChannelSelection {
             ? ["ouchi.premium.monthly", "ouchi.premium.annual"].contains(product.id)
             : product.type == .consumable && ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"].contains(product.id)
         guard valid, !busy, signedIn, releaseNewPurchaseConfigured(subscription: subscription),
-              let environment = releasePurchaseEnvironment, let session,
+              let environment = currentPurchaseEnvironment, let session,
               let epoch = releasePurchaseEpoch, let account = releaseBillingAccount,
               releaseEntitlement != nil, releasePurchases.persist != nil else { return }
         busy = true; message = nil
@@ -1454,8 +1472,8 @@ struct FormalChannelSelection {
                   rights.environment == environment.rawValue, rights.purchaseAccountToken == epoch,
                   releasePurchaseEpoch == epoch else { throw CancellationError() }
             releaseEntitlement = rights
-            guard environment == .sandbox || rights.salesEnabled else {
-                message = "新しい購入は現在受け付けていません。既存の記録や購入の復元は利用できます。"
+            guard rights.canOffer(subscription: subscription, in: environment) else {
+                message = subscription ? "新しい購入は現在受け付けていません。既存の記録や購入の復元は利用できます。" : "現在は応援を受け付けていません。すべての基本機能を引き続き使えます。"
                 return
             }
             if subscription && rights.premiumIsCurrent(expectedEnvironment: environment) {
@@ -1500,7 +1518,7 @@ struct FormalChannelSelection {
         } catch PurchaseManager.PurchaseError.purchaseInProgress {
             if expected == generation, revision == accountBindingRevision { message = "購入処理が進行中です。結果が出るまでお待ちください。" }
         } catch PurchaseManager.PurchaseError.purchaseNotActive {
-            if expected == generation, revision == accountBindingRevision { message = "返金済みか期限切れの購入です。有効な契約として扱っていません。購入の復元から確認してください。" }
+            if expected == generation, revision == accountBindingRevision { message = subscription ? "返金済みか期限切れの購入です。有効な契約として扱っていません。購入の復元から確認してください。" : "取り消されたチップです。購入結果を確認してください。" }
         } catch {
             if !Task.isCancelled, expected == generation, revision == accountBindingRevision {
                 releaseEntitlement = nil; releasePurchases.markRetryNeeded()
@@ -1543,6 +1561,7 @@ struct FormalChannelSelection {
         #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
         if let releaseFixtureBilling { return releaseFixtureBilling }
         #endif
+        if activeTipEnvironment == .sandbox { return .reviewTips() }
         return configuredBillingAPI(environment: environment)
     }
     private func releaseAttachmentAPI() -> AttachmentAPI {
@@ -1552,39 +1571,67 @@ struct FormalChannelSelection {
         return configuredAttachmentAPI()
     }
     private func clearReleaseBilling() {
+        tipRecovery?.cancel()
+        tipRecovery = nil
+        purchaseReadID = UUID()
         releasePurchases.stopObserving(); releasePurchases.persist = nil
+        activeTipEnvironment = nil
         releaseEntitlement = nil; releaseAttachmentCapacity = nil; releasePurchaseEpoch = nil; releaseBillingAccount = nil
     }
+    // Automatic tip recovery must never reserve the household editor or delay
+    // sign-in. An explicit visit supersedes any slow background response.
+    private func recoverReleaseTransactions() async {
+        guard releasePurchaseRecoveryConfigured, signedIn, !busy else { return }
+        guard tipsOnlyConfigured else { await loadReleasePurchaseState(notifyFailure: false); return }
+        clearReleaseBilling()
+        let id = purchaseReadID
+        tipRecovery = Task { [weak self] in
+            guard let self, self.purchaseReadID == id, !Task.isCancelled else { return }
+            await self.readReleasePurchases(id: id, notifyFailure: false)
+            if self.purchaseReadID == id { self.tipRecovery = nil }
+        }
+    }
     func loadReleasePurchaseState(notifyFailure: Bool = true) async {
-        guard !busy, signedIn, let environment = releasePurchaseEnvironment, let session else { return }
+        guard !busy, signedIn, releasePurchaseRecoveryConfigured else { return }
         busy = true
-        let expected = generation, revision = accountBindingRevision
+        let expected = generation
         clearReleaseBilling()
         defer { if expected == generation { busy = false } }
+        await readReleasePurchases(id: purchaseReadID, notifyFailure: notifyFailure)
+    }
+    private func readReleasePurchases(id: UUID, notifyFailure: Bool) async {
+        guard let configured = releasePurchaseEnvironment, let session else { return }
+        let expected = generation, revision = accountBindingRevision
         do {
             let credentials = try await session.credentials()
-            guard !Task.isCancelled, expected == generation, revision == accountBindingRevision,
+            guard !Task.isCancelled, id == purchaseReadID, expected == generation, revision == accountBindingRevision,
                   snapshotAccount == credentials.user.id else { return }
+            if configured == .production && tipsOnlyConfigured {
+                guard configuredServiceServer == .production else { throw CloudError.invalidConfiguration }
+                let store = try await PurchaseManager.verifiedTipEnvironment()
+                guard !Task.isCancelled, id == purchaseReadID, expected == generation, revision == accountBindingRevision else { return }
+                activeTipEnvironment = store
+            }
+            let environment = activeTipEnvironment ?? configured
             let billing = releaseBillingAPI(environment: environment)
             let rights = try await billing.entitlement(token: credentials.access_token)
             let current = try await session.credentials()
-            guard !Task.isCancelled, expected == generation, revision == accountBindingRevision,
+            guard !Task.isCancelled, id == purchaseReadID, expected == generation, revision == accountBindingRevision,
                   current.user.id == credentials.user.id, current.access_token == credentials.access_token,
                   rights.environment == environment.rawValue,
                   let epoch = rights.purchaseAccountToken, epoch != credentials.user.id else { return }
-            clearReleaseBilling()
             releaseBillingAccount = credentials.user.id; releasePurchaseEpoch = epoch; releaseEntitlement = rights
             releasePurchases.persist = { [weak self] signed in
-                guard let self, !Task.isCancelled, self.generation == expected,
+                guard let self, !Task.isCancelled, id == self.purchaseReadID, self.generation == expected,
                       self.accountBindingRevision == revision, self.signedIn,
                       self.releasePurchaseEpoch == epoch, self.releaseBillingAccount == credentials.user.id else { throw CancellationError() }
                 let live = try await session.credentials()
-                guard live.user.id == credentials.user.id, self.generation == expected,
+                guard !Task.isCancelled, id == self.purchaseReadID, live.user.id == credentials.user.id, self.generation == expected,
                       self.accountBindingRevision == revision else { throw CancellationError() }
                 try await billing.submit(signedTransaction: signed, token: live.access_token)
                 let refreshed = try await billing.entitlement(token: live.access_token)
                 let after = try await session.credentials()
-                guard !Task.isCancelled, self.generation == expected, self.accountBindingRevision == revision,
+                guard !Task.isCancelled, id == self.purchaseReadID, self.generation == expected, self.accountBindingRevision == revision,
                       self.signedIn, after.user.id == credentials.user.id,
                       after.access_token == live.access_token, refreshed.purchaseAccountToken == epoch,
                       refreshed.environment == environment.rawValue,
@@ -1594,14 +1641,14 @@ struct FormalChannelSelection {
             releasePurchases.startObserving(account: epoch)
             try await releasePurchases.observeUnfinished(account: epoch)
         } catch {
-            if !Task.isCancelled, expected == generation, revision == accountBindingRevision {
+            if !Task.isCancelled, id == purchaseReadID, expected == generation, revision == accountBindingRevision {
                 releaseEntitlement = nil; releasePurchases.markRetryNeeded()
-                if notifyFailure { message = "契約状態を確認できません。通信とログイン状態を確認し、もう一度お試しください。" }
+                if notifyFailure { message = "購入状況を確認できません。通信とログイン状態を確認し、もう一度お試しください。" }
             }
         }
     }
     func restoreReleasePurchases() async {
-        guard !busy, signedIn, let environment = releasePurchaseEnvironment, let session,
+        guard !tipsOnlyConfigured, !busy, signedIn, let environment = releasePurchaseEnvironment, let session,
               let epoch = releasePurchaseEpoch, releaseEntitlement != nil else { return }
         busy = true; message = nil
         let expected = generation, revision = accountBindingRevision, account = releaseBillingAccount
@@ -2280,7 +2327,7 @@ struct FormalChannelSelection {
     // Approval can arrive while the app is suspended. Replay without opening a
     // purchase prompt, only after the current authenticated binding is checked.
     func recoverPurchasesOnForeground() async {
-        if releasePurchaseRecoveryConfigured { await loadReleasePurchaseState(notifyFailure: false) }
+        await recoverReleaseTransactions()
         #if DEBUG
         guard sandboxBillingConfigured, let session else { return }
         let expected = generation
@@ -2342,6 +2389,32 @@ struct FormalChannelSelection {
         }
         #endif
     }
+    func snoozedUntil(_ task: CareTask) -> String? {
+        guard let account = snapshotAccount else { return nil }
+        return reminders.delay(for: task, account: account)
+    }
+
+    func snooze(_ task: CareTask, choice: CareSnooze.Choice?) async {
+        guard !busy, signedIn, !showingOfflineSnapshot, remindersEnabled, !sandboxBillingConfigured,
+              let account = snapshotAccount, let data = household,
+              data.tasks(in: homeID).contains(where: { $0.id == task.id }) else { return }
+        let expected = generation
+        busy = true
+        defer { if generation == expected { busy = false } }
+        do {
+            let accepted = try await reminders.changeDelay(for: task, choice: choice, data: data, account: account)
+            guard expected == generation, snapshotAccount == account else { return }
+            if !accepted { remindersEnabled = reminders.enabled(account: account); message = "通知設定と最新の予定を確認してください。" }
+        } catch {
+            guard expected == generation, snapshotAccount == account else { return }
+            // Rebuild the previous schedule if the OS accepted only part of a replacement.
+            let restored = (try? await reminders.reconcile(data: data, account: account)) ?? false
+            guard expected == generation, snapshotAccount == account else { return }
+            remindersEnabled = restored
+            message = restored ? "通知の延期を変更できませんでした。" : "通知の再予約に失敗しました。設定から通知を確認してください。"
+        }
+    }
+
     func setReminders(_ enabled: Bool) async {
         guard !busy else { return }
         busy = true
@@ -2409,7 +2482,7 @@ struct FormalChannelSelection {
         if expected == generation {
             busy = false
             if signedIn, !showingOfflineSnapshot, household != nil {
-                await loadReleasePurchaseState(notifyFailure: false)
+                await recoverReleaseTransactions()
             }
         }
     }
@@ -2420,6 +2493,8 @@ struct FormalChannelSelection {
         let expected = generation
         do {
             let credentials = try await session.credentials()
+            guard expected == generation else { return }
+            guard snapshotAccount == credentials.user.id else { throw CloudError.unavailable }
             try await api.complete(task: task.id, token: credentials.access_token)
             let fresh = try await api.load(token: credentials.access_token)
             guard expected == generation else { return }
@@ -2440,10 +2515,22 @@ struct FormalChannelSelection {
               creating ? !data.products.contains(where: { $0.id == value.id }) : data.products.contains(where: { $0.id == value.id && $0.homeId == value.homeId }) else { return false }
         return await save { api, token in try await api.saveProduct(value, creating: creating, tasks: tasks, token: token) }
     }
-    func saveTask(_ value: CareTask, creating: Bool) async -> Bool {
+    func undoCompletion(_ item: CareHistory) async {
+        guard !showingOfflineSnapshot, household?.history(in: homeID).contains(where: {
+            $0.id == item.id && $0.activity?.canUndo == true
+        }) == true else { return }
+        let saved = await save(failureHint: "取り消せるのは、自分の完了から10分以内で、その後に変更がない場合です。") { api, token in
+            try await api.undoCompletion(historyID: item.id, token: token)
+        }
+        if saved, household?.history.contains(where: { $0.id == item.id }) == false {
+            message = "完了を取り消し、前の予定に戻しました。"
+        }
+    }
+
+    func saveTask(_ value: CareTask, creating: Bool, original: CareTask? = nil) async -> Bool {
         guard let data = household, data.products(in: homeID).contains(where: { $0.id == value.productId }),
               creating ? !data.tasks.contains(where: { $0.id == value.id }) : data.tasks.contains(where: { $0.id == value.id && $0.productId == value.productId }) else { return false }
-        return await save { api, token in try await api.saveTask(value, creating: creating, token: token) }
+        return await save { api, token in try await api.saveTask(value, creating: creating, original: original, token: token) }
     }
     private func save(failureHint: String? = nil, _ mutation: (HouseholdAPI, String) async throws -> Void) async -> Bool {
         guard !busy, let api, let session else { return false }

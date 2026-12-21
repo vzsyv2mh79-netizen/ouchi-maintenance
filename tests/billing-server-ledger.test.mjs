@@ -167,3 +167,61 @@ test('restore factory is independently disabled and pins actual SDK clients to S
  }
  // Synthetic in-memory signing key, patched SDK methods, no network or purchase.
 });
+
+test('only the reviewed production ledger can opt in to tips, independently of plans',()=>{
+ const previous={VERCEL_ENV:process.env.VERCEL_ENV,OUCHI_TIP_SALES_ENABLED:process.env.OUCHI_TIP_SALES_ENABLED};
+ const config={bundleId:'jp.ouchi.maintenance',appAppleId:6823150600,environment:'Production',storage:'verified-ledger'};
+ try{
+  process.env.VERCEL_ENV='production';
+  delete process.env.OUCHI_TIP_SALES_ENABLED;
+  assert.equal(server.tipSalesEnabled(config),false);
+  process.env.OUCHI_TIP_SALES_ENABLED='true';
+  assert.equal(server.tipSalesEnabled(config),true);
+  for(const change of [{appAppleId:1},{bundleId:'other'},{storage:'sandbox-legacy'},{environment:'Sandbox'}]){
+   assert.equal(server.tipSalesEnabled({...config,...change}),false);
+  }
+  process.env.VERCEL_ENV='preview';
+  assert.equal(server.tipSalesEnabled(config),false);
+ }finally{
+  for(const [key,value] of Object.entries(previous)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});
+
+test('review tip verifier is off by default, Sandbox only, and cannot authorize real purchases',async()=>{
+ const settings={
+  BILLING_MODE:'production',BILLING_ACCOUNT_BINDING_MODE:'epoch',BILLING_STORAGE_MODE:'verified-ledger',
+  VERCEL_ENV:'production',BILLING_PRODUCTION_VERIFICATION_ENABLED:'true',APPLE_APP_ID:'6823150600',
+  APPLE_BUNDLE_ID:'jp.ouchi.maintenance',APPLE_ROOT_CERTIFICATES_BASE64:'YWJj',
+  NEXT_PUBLIC_SUPABASE_URL:'https://example.invalid',SUPABASE_SERVICE_ROLE_KEY:'synthetic',
+  OUCHI_REVIEW_TIPS_ENABLED:'true',OUCHI_TIP_SALES_ENABLED:'false'
+ };
+ const previous=Object.fromEntries(Object.keys(settings).map(key=>[key,process.env[key]]));
+ try{
+  Object.assign(process.env,settings);
+  const config=server.reviewTipConfiguration();
+  assert.equal(config.environment,'Sandbox');
+  const verifier=server.billingVerifier({...config,certificates:[]});
+  assert.equal(verifier.environment,'Sandbox');
+  assert.equal(verifier.enableOnlineChecks,true);
+  assert.equal(server.billingConfiguration().environment,'Production');
+  assert.equal(server.tipSalesEnabled(server.billingConfiguration()),false);
+  await assert.rejects(()=>server.verifyBillingTransaction('e30.e30.c2ln',{...config,certificates:[]}));
+  await assert.rejects(()=>verifier.verifyAndDecodeNotification('e30.e30.c2ln'));
+  process.env.OUCHI_TIP_SALES_ENABLED='true';
+  assert.equal(server.tipSalesEnabled(config),false);
+  delete process.env.OUCHI_REVIEW_TIPS_ENABLED;
+  assert.equal(server.reviewTipConfiguration(),null);
+  for(const change of [{VERCEL_ENV:'preview'},{VERCEL_ENV:'development',BILLING_MODE:'sandbox'},
+    {BILLING_PRODUCTION_VERIFICATION_ENABLED:'false'},{BILLING_STORAGE_MODE:'sandbox-legacy'},
+    {APPLE_BUNDLE_ID:'another.app'},{APPLE_APP_ID:'999'},{OUCHI_REVIEW_TIPS_ENABLED:'1'}]){
+   Object.assign(process.env,settings,change);
+   assert.equal(server.reviewTipConfiguration(),null);
+  }
+ }finally{
+  for(const [key,value] of Object.entries(previous)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});

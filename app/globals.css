@@ -135,3 +135,12 @@ button:focus-visible, a:focus-visible { outline: 3px solid #246bfe; outline-offs
 .enrollment-controls .enrollment-consent { flex-direction:row; align-items:center; gap:12px; min-height:44px; cursor:pointer; }
 .enrollment-controls input[type="checkbox"] { width:20px; height:20px; flex:none; accent-color:var(--accent); }
 .enrollment-controls button { min-height:44px; }
+
+.care-entry + .care-entry { border-top: 1px solid var(--line); }
+.care-entry .history-row { min-height: 82px; height: auto; padding: 12px 0; border: 0; }
+.care-entry .history-line { align-self: stretch; height: auto; }
+.care-entry .history-copy { min-width: 0; overflow-wrap: anywhere; }
+.care-entry > .text-button { min-height: 44px; margin-left: auto; }
+.task-copy .last-care, .history-copy .last-care {
+  white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; color: inherit;
+}

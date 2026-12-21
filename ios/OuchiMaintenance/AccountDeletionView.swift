@@ -195,8 +195,10 @@ import Security
             }
             Section("削除について") {
                 Text("退会時は、ご本人の情報と家族が使う記録を区別します。家族と共有した記録は、内容の確認が必要になることがあります。")
-                Text("Appleの定期購入は、アカウントを削除しても自動では解約されません。")
-                Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                if Bundle.main.infoDictionary?["OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED"] as? Bool == true {
+                    Text("Appleの定期購入は、アカウントを削除しても自動では解約されません。")
+                    Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                }
                 if !deletionExplanation.isEmpty { Text(deletionExplanation) }
             }
             if let receipt {
@@ -381,10 +383,12 @@ import Security
             }
             if let cleanup, confirmed, status?.state == .complete {
                 Section("この端末に残る情報") {
-                    Text("アプリ内の保存記録・通知・ログイン情報を整理できます。退会処理の確認情報は残します。自分で共有・保存したファイルや、Appleの定期購入は別に確認してください。")
+                    Text("アプリ内の保存記録・通知・ログイン情報を整理できます。退会処理の確認情報は残します。自分で共有・保存したファイルは別に確認してください。")
                     Button("この端末内の情報を整理", role: .destructive) { localConfirmation = .cleanup }
                         .accessibilityIdentifier("closure-custody.cleanup").disabled(busy || !available)
-                    Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                    if Bundle.main.infoDictionary?["OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED"] as? Bool == true {
+                        Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                    }
                 }
 
             }

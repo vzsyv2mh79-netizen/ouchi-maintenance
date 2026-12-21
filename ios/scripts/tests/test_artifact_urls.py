@@ -55,6 +55,27 @@ class ArtifactURLTests(unittest.TestCase):
                           {"OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED":True,"OUCHI_RELEASE_PURCHASE_ENVIRONMENT":"Sandbox"}]:
             self.assertTrue(artifact.configuration_checks({**valid_info(),**overrides},"submission"))
 
+    def test_tips_submission_with_bundled_privacy_declarations(self):
+        manifest = plistlib.loads((Path(__file__).resolve().parents[2] / "OuchiMaintenance" / "PrivacyInfo.xcprivacy").read_bytes())
+        info = {**valid_info(), **dict.fromkeys(artifact.FREE_DISABLED, False),
+                "OUCHI_RELEASE_TIPS_ENABLED": True, "OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED": True,
+                "OUCHI_RELEASE_PURCHASE_ENVIRONMENT": "Production", "OUCHI_SANDBOX_REVIEW_SERVER": False,
+                "IOS_SANDBOX_BILLING": "NO", "OUCHI_PURCHASE_DISCLOSURES_REVIEWED": True,
+                "SKIncludeConsumableInAppPurchaseHistory": True, "NSCameraUsageDescription": "品番の読み取り"}
+        def errors(candidate):
+            return (artifact.configuration_checks(candidate, "submission") +
+                    artifact.collection_privacy_checks(manifest, candidate) +
+                    artifact.free_launch_checks(candidate, manifest, tips_only=True))
+        self.assertEqual(errors(info), [])
+        for key, value in {"OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED": True, "OUCHI_ATTACHMENTS_ENABLED": True,
+                           "OUCHI_SANDBOX_REVIEW_SERVER": True, "OUCHI_RELEASE_PURCHASE_ENVIRONMENT": "Sandbox",
+                           "OUCHI_EXPLICIT_ENROLLMENT_ENABLED": False, "OUCHI_CLOSURE_REVIEW_ENABLED": False,
+                           "OUCHI_CLOSURE_PROGRESS_ENABLED": False, "OUCHI_PURCHASE_DISCLOSURES_REVIEWED": False,
+                           "OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED": False, "SKIncludeConsumableInAppPurchaseHistory": False,
+                           "OUCHI_REVIEW_SAMPLE_DATA": "YES", "OUCHI_TERMS_URL": "", "OUCHI_PRIVACY_URL": ""}.items():
+            with self.subTest(key=key):
+                self.assertTrue(errors({**info, key: value}))
+
     def test_valid_built_plist_configuration(self):
         info = plistlib.loads(plistlib.dumps(valid_info()))
         self.assertEqual(artifact.configuration_checks(info,"submission"), [])

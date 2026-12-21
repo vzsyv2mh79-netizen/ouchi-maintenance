@@ -39,9 +39,16 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
     func removePending(_ identifiers: [String])
     func removeDelivered(_ identifiers: [String])
 }
-@MainActor protocol LocalReminderPreferences: AnyObject { var account: UUID? { get set } }
+@MainActor protocol LocalReminderPreferences: AnyObject {
+    var account: UUID? { get set }
+    var localDelays: Data? { get set }
+}
 @MainActor private final class SystemLocalReminderPreferences: LocalReminderPreferences {
     private let preference = "ouchi.localReminder.account"
+    var localDelays: Data? {
+        get { UserDefaults.standard.data(forKey: "ouchi.localReminder.delays") }
+        set { UserDefaults.standard.set(newValue, forKey: "ouchi.localReminder.delays") }
+    }
     var account: UUID? {
         get { UserDefaults.standard.string(forKey: preference).flatMap(UUID.init(uuidString:)) }
         set {
@@ -106,6 +113,28 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
         self.preferences = preferences ?? SystemLocalReminderPreferences()
         self.now = now
     }
+    private struct Delays: Codable {
+        var account: UUID
+        var entries: [String: CareSnooze]
+    }
+    private func delays(for account: UUID) -> [String: CareSnooze] {
+        guard preferences.account == account, let bytes = preferences.localDelays,
+              let value = try? JSONDecoder().decode(Delays.self, from: bytes), value.account == account else { return [:] }
+        return value.entries
+    }
+    func delay(for task: CareTask, account: UUID) -> String? {
+        guard let item = delays(for: account)[task.id], item.matches(task, today: CareSchedule.day(now())) else { return nil }
+        return item.resumeDay
+    }
+    func changeDelay(for task: CareTask, choice: CareSnooze.Choice?, data: Household, account: UUID) async throws -> Bool {
+        guard preferences.account == account,
+              data.tasks.contains(where: { $0.id == task.id && $0.productId == task.productId &&
+                  $0.nextDueAt == task.nextDueAt && $0.lastCompletedAt == task.lastCompletedAt }) else { return false }
+        var changed = delays(for: account)
+        if let choice { changed[task.id] = try CareSnooze(task: task, choice: choice, now: now()) }
+        else { changed.removeValue(forKey: task.id) }
+        return try await reconcile(data: data, account: account, proposed: changed)
+    }
     private var generation = 0
     private var activeIDs: [String] = []
     func enabled(account: UUID) -> Bool {
@@ -135,7 +164,7 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
         let deliveredCheck = ReminderCleanupPlan(identifiers: remainingDelivered, account: account)
         guard pendingCheck.identifiers.isEmpty, deliveredCheck.identifiers.isEmpty,
               !pendingCheck.ambiguousLegacy, !deliveredCheck.ambiguousLegacy else { return false }
-        if preferenceAccount == account, preferences.account == account { preferences.account = nil }
+        if preferenceAccount == account, preferences.account == account { preferences.localDelays = nil; preferences.account = nil }
         return true
     }
     /// Explicit local opt-out for remote delivery setup. Only pending requests
@@ -154,13 +183,13 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
         guard generation == expected, stillBound(), !Task.isCancelled else { return false }
         let check = ReminderCleanupPlan(identifiers: remaining, account: account)
         guard check.identifiers.isEmpty, !check.ambiguousLegacy else { return false }
-        if preferences.account == account { preferences.account = nil }
+        if preferences.account == account { preferences.localDelays = nil; preferences.account = nil }
         return true
     }
     @discardableResult func reset(clearPreference: Bool) async -> Bool {
         generation += 1
         let expected = generation
-        if clearPreference { preferences.account = nil }
+        if clearPreference { preferences.localDelays = nil; preferences.account = nil }
         guard let requests = try? await backend.pendingIDs() else { return false }
         guard expected == generation else { return false }
         backend.removePending(requests.filter { $0.hasPrefix("ouchi.local.") })
@@ -178,13 +207,14 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
         let expected = generation
         let granted = try await backend.requestAuthorization()
         guard granted, expected == generation, !Task.isCancelled else { return false }
+        if preferences.account != account { preferences.localDelays = nil }
         preferences.account = account
         return try await reconcile(data: data, account: account, schedule: schedule, premiumValidUntil: premiumValidUntil)
     }
     /// Custom options require the caller's fresh server-verified expiry. The
     /// release caller continues using the free defaults until that flow is ready.
     func reconcile(data: Household, account: UUID, schedule: ReminderSchedule = .free,
-                   premiumValidUntil: Date? = nil) async throws -> Bool {
+                   premiumValidUntil: Date? = nil, proposed: [String: CareSnooze]? = nil) async throws -> Bool {
         guard preferences.account == account else { return false }
         let expected = generation
         let authorized = try await backend.notificationAuthorized()
@@ -192,11 +222,19 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
         guard authorized else {
             await reset(clearPreference: true); return false
         }
+        let instant = now()
+        let today = CareSchedule.day(instant)
+        let saved = proposed ?? delays(for: account)
+        var currentDelays: [String: CareSnooze] = [:]
+        for task in data.tasks {
+            if let item = saved[task.id], item.matches(task, today: today) { currentDelays[task.id] = item }
+        }
+        let encoded = currentDelays.isEmpty ? nil : try JSONEncoder().encode(Delays(account: account, entries: currentDelays))
         let plan: [DailyReminder]
         if schedule != .free {
             guard let premiumValidUntil else { throw CloudError.invalidInput }
             plan = try ReminderPlan.make(data, now: now(), premiumSchedule: schedule, premiumValidUntil: premiumValidUntil)
-        } else { plan = try ReminderPlan.make(data, now: now()) }
+        } else { plan = try ReminderPlan.make(data, now: instant, snoozes: currentDelays) }
         // In-memory identifiers disappear on process restart. Read the actual
         // account-scoped requests so a refresh cannot leave duplicate schedules.
         let pending = try await backend.pendingIDs()
@@ -225,6 +263,7 @@ private final class NotificationQueryReply<Value: Sendable>: @unchecked Sendable
                 added.append(id)
                 guard current == generation, preferences.account == account, !Task.isCancelled else { backend.removePending(added); return false }
             }
+            preferences.localDelays = encoded
             activeIDs = added
             return true
         } catch { backend.removePending(added); throw error }

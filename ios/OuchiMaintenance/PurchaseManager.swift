@@ -15,13 +15,31 @@ final class PurchaseManager: ObservableObject {
         let otherAccountSubscriptionFound: Bool
     }
     let environment: BillingEnvironment
-    init(environment: BillingEnvironment = .sandbox) { self.environment = environment }
+    private let tipsOnly: Bool
+    init(environment: BillingEnvironment = .sandbox, tipsOnly: Bool = false) {
+        self.environment = environment
+        self.tipsOnly = tipsOnly
+    }
+
+    // Only a verified app transaction can switch the submitted tips-only
+    // binary to the test lane. Never infer this from a URL or a failed sale.
+    static func tipEnvironment(_ app: AppStore.Environment, bundleID: String) throws -> BillingEnvironment {
+        guard bundleID == "jp.ouchi.maintenance" else { throw PurchaseError.unverified }
+        if app == .sandbox { return .sandbox }
+        if app == .production { return .production }
+        throw PurchaseError.unverified
+    }
+    static func verifiedTipEnvironment() async throws -> BillingEnvironment {
+        guard case .verified(let app) = try await AppTransaction.shared,
+              app.bundleID == Bundle.main.bundleIdentifier else { throw PurchaseError.unverified }
+        return try tipEnvironment(app.environment, bundleID: app.bundleID)
+    }
     #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
     // Dedicated hosted-test module only. Shipping targets never define this flag.
     // No local entitlement: the test persistence callback is still required.
     private var localFixtureWindow: NSWindow?
-    convenience init(localStoreKitFixtureWindow window: NSWindow) throws {
-        self.init(environment: .sandbox)
+    convenience init(localStoreKitFixtureWindow window: NSWindow, tipsOnly: Bool = false) throws {
+        self.init(environment: .sandbox, tipsOnly: tipsOnly)
         guard Bundle.main.bundleIdentifier == "dev.ouchi.review.storekit.catalog",
               Bundle(for: PurchaseManager.self).bundleIdentifier == "dev.ouchi.review.storekit.catalog.tests" else {
             throw PurchaseError.notConfigured
@@ -44,7 +62,7 @@ final class PurchaseManager: ObservableObject {
     // Prompt suppression only, never premium rights. Bridges StoreKit propagation
     // after a verified purchase; cleared with the authentication binding.
     private var verifiedSubscriptionPromptGuard: Transaction?
-    private let ids: Set<String> = ["ouchi.premium.monthly", "ouchi.premium.annual", "ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"]
+    private var ids: Set<String> { StoreProductCatalogPolicy.requestedIDs(tips: true, subscriptions: !tipsOnly) }
     var persist: ((String) async throws -> Void)?
     // Start after authentication and stop before switching account/session.
     // Failed deliveries stay unfinished and can be replayed after reconnecting.
@@ -56,6 +74,9 @@ final class PurchaseManager: ObservableObject {
         observer = Task { [weak self] in
             for await result in Transaction.updates {
                 guard !Task.isCancelled, let self else { return }
+                if self.tipsOnly, case .verified(let entry) = result,
+                   !self.ids.contains(entry.productID) || entry.environment != self.storeEnvironment ||
+                   entry.appAccountToken != account { continue }
                 do { try await self.deliver(result, account: account, finish: true) }
                 catch { if self.bindingGeneration == expected, self.boundAccount == account, !Task.isCancelled { self.needsRetry = true } }
             }
@@ -254,14 +275,16 @@ final class PurchaseManager: ObservableObject {
         }
         return .init(id:product.id,kind:kind,period:period,periodValue:product.subscription?.subscriptionPeriod.value,subscriptionGroupID:product.subscription?.subscriptionGroupID)
     }
-    func load() async throws {
+    func load(tips: Bool = true, subscriptions: Bool = true) async throws {
         try Task.checkCancellation()
         // A failed reload must not leave previously accepted purchase options active.
         products = []
-        let loaded = try await Product.products(for: ids)
+        let requested = StoreProductCatalogPolicy.requestedIDs(tips: tips, subscriptions: subscriptions && !tipsOnly)
+        guard !requested.isEmpty else { return }
+        let loaded = try await Product.products(for: requested)
         try Task.checkCancellation()
         let eligible=try StoreProductCatalogPolicy.eligibleProductIDs(loaded.map(descriptor))
-        products = loaded.filter { eligible.contains($0.id) }
+        products = loaded.filter { requested.contains($0.id) && eligible.contains($0.id) }
     }
     func purchase(_ product: Product, account: UUID) async throws -> Outcome {
         guard ids.contains(product.id), product.type == expectedType(for: product.id),
@@ -331,6 +354,7 @@ final class PurchaseManager: ObservableObject {
         }
     }
     func restore(account: UUID) async throws -> RestoreOutcome {
+        guard !tipsOnly else { throw PurchaseError.notConfigured }
         guard persist != nil, boundAccount == account else { throw PurchaseError.notConfigured }
         let expected = bindingGeneration
         try await AppStore.sync()

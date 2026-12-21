@@ -7,7 +7,7 @@ struct ReleaseTipPurchaseSection: View {
     @ObservedObject var purchases: PurchaseManager
     @State private var selected: Product?
     @State private var confirming = false
-    private let tipIDs = ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"]
+    private let tipIDs = StoreProductCatalogPolicy.tips
     private var tips: [Product] {
         tipIDs.compactMap { id in purchases.products.first { $0.id == id && $0.type == .consumable } }
     }
@@ -15,15 +15,17 @@ struct ReleaseTipPurchaseSection: View {
     var body: some View {
         Section("開発を応援する") {
             Text("任意の一回払いです。機能の追加特典はなく、サブスクや自動更新にはなりません。応援しなくても無料の機能は使えます。")
-            if store.releasePurchaseEnvironment == .sandbox {
+            if store.currentPurchaseEnvironment == .sandbox {
                 Text("購入のテスト環境です。実際の請求はありません。")
             }
-            if !available {
-                Text("購入の準備が確認できません。契約状態を再確認してください。")
+            if store.busy && tips.isEmpty {
+                Text("ストアの価格を確認しています。")
+            } else if !available {
+                Text("現在は応援を受け付けていません。通信と購入状況をご確認ください。")
             } else if tips.isEmpty {
                 Text("ストアの価格を取得できていません。価格を確認するまで購入できません。")
             }
-            ForEach(tips, id: \.id) { product in
+            ForEach(available ? tips : [], id: \.id) { product in
                 Button("\(product.displayPrice)で応援する") { selected = product; confirming = true }
                     .disabled(store.busy || !available)
             }

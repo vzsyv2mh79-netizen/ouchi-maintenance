@@ -19,10 +19,23 @@ test('record deletion waits for all objects, isolates ownership and never claims
  await db.exec(readFileSync('supabase/migrations/20261011142510_ouchi_restore_challenge_ledger.sql','utf8'));
  for(const file of ['20261011153328_ouchi_attest_registration_ledger','20261012004145_ouchi_restore_transfer_reservation','20261012004834_ouchi_restore_transfer_completion','20261012005754_ouchi_restore_completion_status','20261012010434_ouchi_restore_ownership_writer_guard','20261012011309_ouchi_deletion_restore_jobs'])await db.exec(readFileSync('supabase/migrations/'+file+'.sql','utf8'));
  await db.exec('create schema storage;create table storage.objects(bucket_id text,name text);grant usage on schema storage to service_role;grant select on storage.objects to service_role;');
+ await db.exec(readFileSync('supabase/migrations/20261011083324_ouchi_retired_transaction_ingestion.sql','utf8'));
  const user='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222',session='33333333-3333-4333-8333-333333333333';
  await db.query('insert into auth.users values($1),($2)',[user,other]);await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,user]);await db.exec('set role service_role');
  const nativeDevice='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', otherDevice='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
  const epoch=(await db.query('select public.current_maintenance_purchase_account($1,$2) as value',[user,session])).rows[0].value;
+ // Same transaction number in separate Apple environments. No real purchases.
+ const tip={productId:'ouchi.tip.small',transactionId:'test-tip',originalTransactionId:'test-tip',
+  accountToken:epoch,purchasedAt:10,signedAt:20,environment:'Sandbox'};
+ const applyTip=async(patch={})=>(await db.query('select public.apply_maintenance_verified_transaction($1,$2) as result',
+  [JSON.stringify({...tip,...patch}),'c'.repeat(64)])).rows[0].result;
+ assert.equal(await applyTip(),'inserted');
+ assert.equal(await applyTip(),'ignored');
+ assert.equal(await applyTip({environment:'Production'}),'inserted');
+ assert.equal(await applyTip({signedAt:30,revokedAt:25}),'updated');
+ assert.equal(await applyTip(),'ignored');
+ assert.deepEqual((await db.query('select environment,revoked_at from maintenance_private.verified_transactions order by environment')).rows,
+  [{environment:'Production',revoked_at:null},{environment:'Sandbox',revoked_at:25}]);
  const request=async(u=user,s=session,e=epoch)=>(await db.query('select public.request_maintenance_account_deletion($1,$2,$3) as value',[u,s,e])).rows[0].value;
  const productQuota='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',homeQuota='dddddddd-dddd-4ddd-8ddd-dddddddddddd',fileQuota='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
  await db.exec('reset role');await db.query('insert into public.homes values($1,$2)',[homeQuota,user]);await db.query('insert into public.products values($1,$2)',[productQuota,homeQuota]);await db.exec('set role service_role');
@@ -142,6 +155,9 @@ test('record deletion waits for all objects, isolates ownership and never claims
  await db.exec('reset role');await db.query('update maintenance_private.verified_transactions set user_id=$1 where transaction_id=$2',[other,'owned-period']);await db.exec('set role service_role');assert.equal(await eraseLedger(first),false);assert.equal((await db.query('select count(*) as n from maintenance_private.verified_renewals')).rows[0].n,2);
  await db.exec('reset role');await db.query('update maintenance_private.verified_transactions set user_id=$1 where transaction_id=$2',[user,'owned-period']);await db.exec('set role service_role');assert.equal(await eraseLedger(first),true);assert.equal(await eraseLedger(first),true);
  assert.equal((await db.query('select count(*) as n from maintenance_private.verified_notifications where user_id=$1',[user])).rows[0].n,0);assert.equal((await db.query('select count(*) as n from maintenance_private.verified_notifications')).rows[0].n,2,'foreign and unassociated rows remain a separate retention gate');
+ // A late retry must not recreate either the owner or a ledger row after erasure.
+ assert.equal(await applyTip(),'retired');
+ assert.equal(await applyTip({environment:'Production',signedAt:30,revokedAt:25}),'retired');
  for(const table of ['transaction_ownership','verified_transactions','verified_renewals'])assert.deepEqual((await db.query('select user_id from maintenance_private.'+table)).rows,[{user_id:other}]);
  assert.equal((await receiptProgress()).state,'running');
  await db.exec('reset role');await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[otherDevice,user]);await db.query('update maintenance_private.enrollment_policy set require_explicit=true where id=1');await db.exec('set role service_role');
