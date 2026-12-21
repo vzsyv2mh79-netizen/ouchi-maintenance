@@ -33,7 +33,7 @@ export function Policy({kind}: {kind: Kind}) {
       <p>{policy.operator}<br/><a href={'mailto:'+policy.contact}>{policy.contact}</a></p>
       <p>パスワード、確認コード、カード番号は送らないでください。</p>
       <div className={styles.links}><Link href="/support">使い方・問い合わせ</Link>
-        <a href="https://apps.apple.com/account/subscriptions">Appleの定期購入を管理</a>
+        <a href="https://reportaproblem.apple.com/">Appleで購入の問題を報告</a>
         {kind === 'terms' && <a href="https://www.apple.com/legal/internet-services/itunes/dev/stdeula/">Appleの標準使用許諾契約</a>}
       </div>
     </section>

@@ -102,7 +102,9 @@ test('current Web erasure, future retirement and optional features are not confl
 
 test('free launch describes only optional consumable support and transaction processing',()=>{
   const support=readFileSync('app/support/page.tsx','utf8');
-  assert.doesNotMatch(support,/定期購入|subscriptions/);
+  const layout=readFileSync('app/_policies/policy.tsx','utf8');
+  assert.doesNotMatch(support+layout,/定期購入|subscriptions/);
+  assert.ok(layout.includes('https://reportaproblem.apple.com/'));
   assert.ok(support.includes('未完了の取引を再確認') && support.includes('https://reportaproblem.apple.com/'));
   const terms=JSON.stringify(policy.terms),privacy=JSON.stringify(policy.privacy);
   for(const phrase of ['任意の応援チップ','消費型の一回払い','自動更新はありません','使える機能は変わりません','再購入せず','Appleの購入画面','返金']) assert.ok(terms.includes(phrase));
