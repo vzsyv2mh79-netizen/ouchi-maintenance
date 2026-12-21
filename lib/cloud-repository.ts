@@ -30,8 +30,15 @@ export async function updateProduct(product: Product) {
   const { data, error } = await client().from("products").update(product).eq("id", product.id).select("id");
   if (error || !data?.length) throw error ?? new Error("Product unavailable");
 }
-export async function updateTask(task: MaintenanceTask) {
-  const { data, error } = await client().from("maintenance_tasks").update(task).eq("id", task.id).select("id");
+export async function undoCompletion(historyId: string) {
+  const { error } = await client().rpc("undo_maintenance_completion", { history_id: historyId });
+  if (error) throw error;
+}
+export async function updateTask(task: MaintenanceTask, original: MaintenanceTask) {
+  const change = client().from("maintenance_tasks").update(task).eq("id", original.id)
+    .eq("nextDueAt", original.nextDueAt).eq("intervalDays", original.intervalDays);
+  const guarded = original.lastCompletedAt ? change.eq("lastCompletedAt", original.lastCompletedAt) : change.is("lastCompletedAt", null);
+  const { data, error } = await guarded.select("id");
   if (error || !data?.length) throw error ?? new Error("Task unavailable");
 }
 export async function deleteRecord(table: "products" | "maintenance_tasks", id: string) {

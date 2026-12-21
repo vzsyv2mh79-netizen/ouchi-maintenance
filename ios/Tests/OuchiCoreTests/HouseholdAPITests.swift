@@ -4,6 +4,52 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
+    func testScannerOnlyOffersPlausibleModelTokens() {
+        XCTAssertEqual(ProductLookup.scannedModels("品番：ＫＩ － ＲＸ７５ ki-rx75"), ["KI-RX75"])
+        XCTAssertEqual(ProductLookup.scannedModels("ADW-L40B(W) / VC-CLW33(C)"), ["ADW-L40B(W)", "VC-CLW33(C)"])
+        XCTAssertEqual(ProductLookup.scannedModels("製造番号 ABC123\nS/N XYZ456\nuser12@example.org\n090-1234-5678"), [])
+        XCTAssertEqual(ProductLookup.scannedModels("AB-O00"), ["AB-O00"])
+    }
+
+    func testLiveAttributionNeverEntersBackupOrOfflineCache() throws {
+        let raw = #"{"id":"h","taskId":"t","productId":"p","completedAt":"2026-10-17","activity":{"person":"Family","minute":"14:30","canUndo":true}}"#
+        let item = try JSONDecoder().decode(CareHistory.self, from: Data(raw.utf8))
+        XCTAssertEqual(item.activity?.person, "Family")
+        XCTAssertEqual(item.activity?.canUndo, true)
+        let stored = try JSONEncoder().encode(item)
+        XCTAssertFalse(String(decoding: stored, as: UTF8.self).contains("Family"))
+        XCTAssertNil(try JSONDecoder().decode(CareHistory.self, from: stored).activity)
+    }
+
+    func testUndoOnlySubmitsHistoryIdentifier() async throws {
+        let id = UUID().uuidString
+        let api = HouseholdAPI(config: try config()) { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/rest/v1/rpc/undo_maintenance_completion")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer synthetic")
+            XCTAssertEqual(try JSONDecoder().decode([String:String].self, from: request.httpBody!), ["history_id":id])
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
+        }
+        try await api.undoCompletion(historyID: id, token: "synthetic")
+        do { try await api.undoCompletion(historyID: "bad", token: "synthetic"); XCTFail() }
+        catch { XCTAssertEqual(error as? CloudError, .invalidInput) }
+    }
+
+    func testStaleTaskEditsCannotResetSharedCompletion() async throws {
+        let item = CareTask(id: UUID().uuidString, productId: UUID().uuidString, name: "フィルター掃除", kind: "掃除",
+            intervalDays: 7, lastCompletedAt: nil, nextDueAt: "2026-10-17", sourceKind: "ユーザー設定",
+            sourceUrl: nil, sourceNote: nil, sourceFrequency: nil)
+        let api = HouseholdAPI(config: try config()) { req in
+            XCTAssertEqual(req.httpMethod, "PATCH")
+            XCTAssertTrue(req.url!.query!.contains("lastCompletedAt=is.null&nextDueAt=eq.2026-10-17&intervalDays=eq.7"))
+            return (Data("[]".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        do { try await api.saveTask(item, creating: false, original: item, token: "synthetic"); XCTFail() }
+        catch { XCTAssertNotNil(error as? CloudError) }
+        let day = try XCTUnwrap(CareSchedule.parse("2026-10-16"))
+        XCTAssertThrowsError(try CareSnooze(task: item, choice: .tomorrow, now: day))
+    }
+
     func testNewTasksFollowIntervalAcrossTokyoMidnightLeapDayAndNewYear() throws {
         let clock = ISO8601DateFormatter()
         for (stamp, interval, day) in [

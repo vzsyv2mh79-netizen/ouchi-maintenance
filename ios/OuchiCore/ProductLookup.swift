@@ -66,6 +66,23 @@ public struct ProductLookup: Sendable {
         let value = model.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         return String(value.map { "‐‑‒–—−ー".contains($0) ? Character("-") : $0 }.filter { !$0.isWhitespace })
     }
+    /// Only propose tokens from a tapped line. No search, persistence or O/0 substitutions.
+    public static func scannedModels(_ text: String) -> [String] {
+        var found = [String]()
+        for line in text.prefix(512).split(whereSeparator: \.isNewline) {
+            let upper = String(line).precomposedStringWithCompatibilityMapping.uppercased()
+            guard !["製造番号", "シリアル", "SERIAL", "S/N", "@", "://"].contains(where: upper.contains) else { continue }
+            let compact = upper.replacingOccurrences(of: #"\s*[‐‑‒–—−ー-]\s*"#, with: "-", options: .regularExpression)
+            for word in compact.components(separatedBy: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-()").inverted) {
+                guard (4...40).contains(word.count),
+                      word.range(of: #"^[A-Z][A-Z0-9]*(-[A-Z0-9]+)*(\([A-Z0-9]\))?$"#, options: .regularExpression) != nil,
+                      word.contains(where: \.isNumber), !found.contains(word) else { continue }
+                found.append(word)
+                if found.count == 5 { return found }
+            }
+        }
+        return found
+    }
     public static func officialURL(_ value: String) -> URL? {
         let hosts: Set<String> = ["jp.sharp", "corporate.jp.sharp", "cs.sharp.co.jp", "panasonic.jp", "jpn.faq.panasonic.com", "news.panasonic.com", "www.free.dtnet.daikin.co.jp", "www.ac.daikin.co.jp", "www.daikin.co.jp", "www.daikincc.com", "www.zojirushi.co.jp", "www.toshiba-lifestyle.com", "faq-toshiba-lifestyle.dga.jp", "shop.toshiba-lifestyle.com", "dl.mitsubishielectric.co.jp", "www.mitsubishielectric.co.jp", "kadenfan.hitachi.co.jp", "www.hitachi.co.jp", "www.irisohyama.co.jp", "www.siroca.co.jp", "aqua-has.com", "www.irobot-jp.com", "store.irobot-jp.com", "prod-help-content.care.irobotapi.com"]
         guard let url = URL(string: value), url.scheme == "https", let host = url.host?.lowercased(), hosts.contains(host),

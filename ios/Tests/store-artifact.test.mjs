@@ -87,8 +87,21 @@ for category in ['EmailAddress','Name','UserID','OtherUserContent']:
  missing=copy.deepcopy(manifest)
  missing['NSPrivacyCollectedDataTypes']=[e for e in missing['NSPrivacyCollectedDataTypes'] if e['NSPrivacyCollectedDataType']!='NSPrivacyCollectedDataType'+category]
  assert m.collection_privacy_checks(missing,{})
-# Use the real seven-category manifest as the positive control. Derive
-# missing-category fixtures explicitly so future additions cannot mask a gap.
+# This version ships with no sales or photo storage. Prove the real manifest
+# rejects those options before constructing a future paid positive control.
+free={key:False for key in m.FREE_DISABLED}
+free.update(IOS_SANDBOX_BILLING="NO",NSCameraUsageDescription="品番を読み取ります")
+assert m.free_launch_checks(free,manifest)==[]
+for flag in [*m.FREE_DISABLED,"IOS_SANDBOX_BILLING","NSCameraUsageDescription"]:
+ for value in [True,"$(UNRESOLVED)",None,0]:
+  assert m.free_launch_checks({**free,flag:value},manifest)
+ assert m.free_launch_checks({k:v for k,v in free.items() if k!=flag},manifest)
+for flag,category in [("OUCHI_ATTACHMENTS_ENABLED","PhotosorVideos"),("OUCHI_RELEASE_TIPS_ENABLED","PurchaseHistory")]:
+ assert m.collection_privacy_checks(manifest,{flag:True})
+ item=copy.deepcopy(manifest["NSPrivacyCollectedDataTypes"][0])
+ item["NSPrivacyCollectedDataType"]="NSPrivacyCollectedDataType"+category
+ manifest["NSPrivacyCollectedDataTypes"].append(item)
+assert len(m.free_launch_checks(free,manifest))==2
 def without(*names):
  fixture=copy.deepcopy(manifest)
  fixture['NSPrivacyCollectedDataTypes']=[e for e in fixture['NSPrivacyCollectedDataTypes'] if e['NSPrivacyCollectedDataType'] not in {'NSPrivacyCollectedDataType'+name for name in names}]

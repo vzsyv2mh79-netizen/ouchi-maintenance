@@ -226,6 +226,29 @@ def collection_privacy_checks(manifest,info):
             errors.append(name+' must include the app-functionality purpose')
     return errors
 
+FREE_DISABLED = (
+    'OUCHI_RELEASE_TIPS_ENABLED', 'OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED',
+    'OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED', 'OUCHI_SANDBOX_RESTORE_ENABLED',
+    'OUCHI_ATTACHMENTS_ENABLED', 'OUCHI_REPORTS_ENABLED', 'OUCHI_REMINDER_SETTINGS_ENABLED',
+)
+
+def free_launch_checks(info, manifest):
+    """Extra constraints on the initial, fully free binary. Never replace submission checks."""
+    errors = [key+' must be explicitly false for free launch'
+              for key in FREE_DISABLED if info.get(key) is not False]
+    if info.get('IOS_SANDBOX_BILLING') is not False and info.get('IOS_SANDBOX_BILLING') != 'NO':
+        errors.append('IOS_SANDBOX_BILLING must be off for free launch')
+    usage = info.get('NSCameraUsageDescription')
+    if not isinstance(usage, str) or '品番' not in usage or '$(' in usage:
+        errors.append('Explain optional camera model scanning')
+    if isinstance(manifest, dict):
+        for item in manifest.get('NSPrivacyCollectedDataTypes') or []:
+            if isinstance(item, dict) and item.get('NSPrivacyCollectedDataType') in (
+                'NSPrivacyCollectedDataTypePurchaseHistory', 'NSPrivacyCollectedDataTypePhotosorVideos'
+            ):
+                errors.append('Review unexpected collection for free launch: '+item['NSPrivacyCollectedDataType'])
+    return errors
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app',type=pathlib.Path,required=True)
@@ -233,12 +256,14 @@ def main():
     parser.add_argument('--team',required=True)
     parser.add_argument('--bundle-id',default='jp.ouchi.maintenance')
     parser.add_argument('--version',default='1.0')
+    parser.add_argument('--free',action='store_true',help='Also require the free-only launch configuration')
     args=parser.parse_args()
     info=plistlib.loads((args.app/'Info.plist').read_bytes());errors=configuration_checks(info,args.stage)
     try:manifest=plistlib.loads((args.app/'PrivacyInfo.xcprivacy').read_bytes())
     except (OSError,plistlib.InvalidFileException):manifest=None
     errors.extend(privacy_checks(manifest))
     errors.extend(collection_privacy_checks(manifest,info))
+    if args.free: errors.extend(free_launch_checks(info,manifest))
     encryption_errors=encryption_dependency_checks(args.app) if info.get('ITSAppUsesNonExemptEncryption') is False else None
     if encryption_errors is not None:errors.extend(encryption_errors)
     for name,expected in [('CFBundleIdentifier',args.bundle_id),('CFBundleShortVersionString',args.version)]:

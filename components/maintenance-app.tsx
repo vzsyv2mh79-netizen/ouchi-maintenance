@@ -20,7 +20,7 @@ import { categories } from "@/lib/catalog";
 import { addDays, daysUntil, dueLabel, formatLong, formatShort, today } from "@/lib/date";
 import { createSeedData } from "@/lib/seed";
 import { getSupabase } from "@/lib/supabase";
-import { loadCloud, saveProduct, saveTask, finishTask, updateProduct, updateTask, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
+import { loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
 import { CloudAccount } from "./cloud-account";
 import { ManualLookupControls } from "./manual-lookup-controls";
 import { HomeControls } from "./home-controls";
@@ -61,6 +61,7 @@ export function MaintenanceApp() {
   const [storageError, setStorageError] = useState(false);
   const operation = useRef(false);
   const generation = useRef(0);
+  const refreshSequence = useRef(0);
   const localSnapshot = useRef<string | null>(null);
   const [, refreshDate] = useState(0);
   useEffect(() => {
@@ -110,8 +111,27 @@ export function MaintenanceApp() {
     return () => clearInterval(timer);
   }, []);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(null), 4000); return () => clearTimeout(timer); }, [toast]);
+  useEffect(() => {
+    if (!cloudUser || !ready || loadError) return;
+    let listening = true;
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || operation.current) return;
+      const id = ++refreshSequence.current;
+      void loadCloud().then(value => {
+        if (listening && id === refreshSequence.current) setData(value);
+      }).catch(() => {
+        if (listening && id === refreshSequence.current) setToast("最新の記録を取得できません。通信状態を確認し、再読み込みしてください。");
+      });
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      listening = false;
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [cloudUser, ready, loadError]);
   const commitChange = async (next: AppData, remote: () => Promise<void>, message: string) => {
     if (operation.current || !ready || storageError) return;
+    ++refreshSequence.current;
     operation.current = true; setBusy(true);
     const currentGeneration = generation.current;
     try {
@@ -199,7 +219,10 @@ export function MaintenanceApp() {
     : tab === "home" ? <HomePage data={view} onComplete={completeTask} onOpenProduct={openProduct} onAll={() => setTab("tasks")} />
     : tab === "tasks" ? <TasksPage data={view} onComplete={completeTask} onOpenProduct={openProduct} />
     : tab === "products" ? <ProductsPage data={view} onAdd={() => setModal("product")} onOpenProduct={openProduct} />
-    : tab === "history" ? <HistoryPage data={view} onOpenProduct={openProduct} />
+    : tab === "history" ? <HistoryPage data={view} onOpenProduct={openProduct} onUndo={cloudUser ? id => {
+      if (window.confirm("この完了を取り消し、家族の予定も元に戻しますか？完了から10分以内で、その後に変更がない場合に限ります。"))
+        void commitChange(data, () => undoCompletion(id), "完了を取り消しました");
+    } : undefined} />
     : <SettingsPage account={cloudUser} key={cloudUser ?? "local"} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
 
   if (!ready || loadError) return <div className="page narrow"><h1>おうちメンテ</h1><p role="status">{loadError ? "記録を読み込めませんでした。通信状態を確認して再読み込みしてください。" : "記録を読み込み中…"}</p>{loadError && <><button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button><CloudAccount disabled={busy} /></>}</div>;
@@ -214,7 +237,7 @@ export function MaintenanceApp() {
       {modal === "product" && <ProductModal homeId={currentHome.id} onClose={() => setModal(null)} onSave={addProduct} />}
       {modal === "task" && selectedProduct && <TaskModal productId={selectedProduct} onClose={() => setModal(null)} onSave={addTask} />}
       {editProduct && <ProductModal initial={editProduct} homeId={editProduct.homeId} onClose={() => setEditProduct(null)} onSave={(product) => { void commitChange({ ...data, products: data.products.map(p => p.id === product.id ? product : p) }, () => updateProduct(product), "製品を更新しました"); }} />}
-      {editTask && <TaskModal initial={editTask} productId={editTask.productId} onClose={() => setEditTask(null)} onSave={(task) => { void commitChange({ ...data, tasks: data.tasks.map(t => t.id === task.id ? task : t) }, () => updateTask(task), "項目を更新しました"); }} />}
+      {editTask && <TaskModal initial={editTask} productId={editTask.productId} onClose={() => setEditTask(null)} onSave={(task) => { void commitChange({ ...data, tasks: data.tasks.map(t => t.id === task.id ? task : t) }, () => updateTask(task, editTask), "項目を更新しました"); }} />}
       {toast && <div className="toast"><span className="toast-check"><Check size={16} /></span>{toast}</div>}
     </div>
   );
@@ -246,7 +269,7 @@ function HomePage({ data, onComplete, onOpenProduct, onAll }: { data: AppData; o
       <StatusCard label="問題なし" count={okay} tone="green" icon={<CheckCircle2 size={19} />} />
     </div>
     <section className="section-block"><div className="section-title"><div><h2>優先するお手入れ</h2><p>{urgent.length}件のお手入れがあります</p></div><button className="text-button" onClick={onAll}>すべて見る <ChevronRight size={16} /></button></div>
-      {urgent.length ? <div className="task-list">{urgent.map((task) => <TaskRow key={task.id} task={task} product={data.products.find((p) => p.id === task.productId)!} onComplete={onComplete} onOpenProduct={onOpenProduct} />)}</div> : <p className="list-empty">直近のお手入れはありません。製品画面から登録できます。</p>}
+      {urgent.length ? <div className="task-list">{urgent.map((task) => <TaskRow key={task.id} task={task} activity={data.history.find(h => h.taskId === task.id && h.completedAt === task.lastCompletedAt)?.activity} product={data.products.find((p) => p.id === task.productId)!} onComplete={onComplete} onOpenProduct={onOpenProduct} />)}</div> : <p className="list-empty">直近のお手入れはありません。製品画面から登録できます。</p>}
     </section>
     <section className="insight-card"><div className="insight-icon"><ShieldCheck size={23} /></div><div><span className="pill">おうちの状態</span><h3>今後14日のお手入れは{urgent.length}件</h3><p>こまめなお手入れが、製品を長く快適に使うことにつながります。</p></div></section>
   </div>;
@@ -254,9 +277,9 @@ function HomePage({ data, onComplete, onOpenProduct, onAll }: { data: AppData; o
 function StatusCard({ label, count, tone, icon }: { label: string; count: number; tone: string; icon: React.ReactNode }) {
   return <div className={`status-card ${tone}`}><div className="status-top"><span className="status-icon">{icon}</span><span className="status-label">{label}</span></div><strong>{count}</strong><small>件</small></div>;
 }
-function TaskRow({ task, product, onComplete, onOpenProduct }: { task: MaintenanceTask; product: Product; onComplete: (id: string) => void; onOpenProduct: (id: string) => void }) {
+function TaskRow({ task, activity, product, onComplete, onOpenProduct }: { task: MaintenanceTask; activity?: AppData["history"][number]["activity"]; product: Product; onComplete: (id: string) => void; onOpenProduct: (id: string) => void }) {
   const days = daysUntil(task.nextDueAt); const state = days < 0 ? "overdue" : days === 0 ? "today" : "soon";
-  return <article className="task-row"><button className="product-symbol" onClick={() => onOpenProduct(product.id)}>{categoryEmoji(product.categoryId)}</button><button className="task-copy" onClick={() => onOpenProduct(product.id)}><span className="product-name">{product.name}</span><strong>{task.name}</strong><span className={`due ${state}`}>{dueLabel(task.nextDueAt)}</span></button><button className="complete-button" onClick={() => onComplete(task.id)}><Check size={17} />完了</button></article>;
+  return <article className="task-row"><button className="product-symbol" onClick={() => onOpenProduct(product.id)}>{categoryEmoji(product.categoryId)}</button><button className="task-copy" onClick={() => onOpenProduct(product.id)}><span className="product-name">{product.name}</span><strong>{task.name}</strong><span className={`due ${state}`}>{dueLabel(task.nextDueAt)}</span>{activity && <span className="last-care">前回 {task.lastCompletedAt} {activity.minute} ・ {activity.person}</span>}</button><button className="complete-button" onClick={() => onComplete(task.id)}><Check size={17} />完了</button></article>;
 }
 
 function TasksPage({ data, onComplete, onOpenProduct }: { data: AppData; onComplete: (id: string) => void; onOpenProduct: (id: string) => void }) {
@@ -269,7 +292,7 @@ function TasksPage({ data, onComplete, onOpenProduct }: { data: AppData; onCompl
   }).sort((a, b) => a.nextDueAt.localeCompare(b.nextDueAt));
   return <div className="page"><PageHeading title="やること" subtitle="次のお手入れを、予定日順にまとめています。" />
     <div className="filter-chips">{["すべて", "期限切れ", "今月", "掃除", "交換"].map((name) => <button key={name} className={filter === name ? "selected" : ""} onClick={() => setFilter(name)}>{name}</button>)}</div>
-    {sorted.length ? <div className="task-list full-list">{sorted.map((task) => <TaskRow key={task.id} task={task} product={data.products.find((p) => p.id === task.productId)!} onComplete={onComplete} onOpenProduct={onOpenProduct} />)}</div> : <p className="list-empty">該当するお手入れはありません。</p>}
+    {sorted.length ? <div className="task-list full-list">{sorted.map((task) => <TaskRow key={task.id} task={task} activity={data.history.find(h => h.taskId === task.id && h.completedAt === task.lastCompletedAt)?.activity} product={data.products.find((p) => p.id === task.productId)!} onComplete={onComplete} onOpenProduct={onOpenProduct} />)}</div> : <p className="list-empty">該当するお手入れはありません。</p>}
   </div>;
 }
 function ProductsPage({ data, onAdd, onOpenProduct }: { data: AppData; onAdd: () => void; onOpenProduct: (id: string) => void }) {
@@ -293,9 +316,30 @@ function ProductDetail({ account, productId, data, onBack, onComplete, onAddTask
   </div>;
 }
 
-function HistoryPage({ data, onOpenProduct }: { data: AppData; onOpenProduct: (id: string) => void }) {
-  const sorted = [...data.history].sort((a, b) => b.completedAt.localeCompare(a.completedAt));
-  return <div className="page"><PageHeading title="お手入れ履歴" subtitle="いつ、何をしたかを記録しています。" /><div className="history-card">{sorted.map((item, i) => { const product = data.products.find((p) => p.id === item.productId); const task = data.tasks.find((t) => t.id === item.taskId); if (!product || !task) return null; return <button key={item.id} className="history-row" onClick={() => onOpenProduct(product.id)}><div className="history-date"><strong>{formatShort(item.completedAt)}</strong><span>{i === 0 ? "最新" : "完了"}</span></div><span className="history-line" /><div className="history-check"><Check size={15} /></div><div className="history-copy"><span>{product.name}</span><strong>{task.name}</strong></div><ChevronRight size={18} /></button>; })}</div></div>;
+function HistoryPage({ data, onOpenProduct, onUndo }: { data: AppData; onOpenProduct: (id: string) => void; onUndo?: (id: string) => void }) {
+  const sorted = [...data.history].sort((a, b) => b.completedAt.localeCompare(a.completedAt) || (b.activity?.minute ?? "").localeCompare(a.activity?.minute ?? ""));
+  return <div className="page">
+    <PageHeading title="お手入れ履歴" subtitle="いつ、何をしたかを記録しています。" />
+    <div className="history-card">{sorted.map((item, i) => {
+      const product = data.products.find(p => p.id === item.productId);
+      const task = data.tasks.find(t => t.id === item.taskId);
+      if (!product || !task) return null;
+      return <div className="care-entry" key={item.id}>
+        <button className="history-row" onClick={() => onOpenProduct(product.id)}>
+          <div className="history-date"><strong>{formatShort(item.completedAt)}</strong><span>{i === 0 ? "最新" : "完了"}</span></div>
+          <span className="history-line" /><div className="history-check"><Check size={15} /></div>
+          <div className="history-copy">
+            <span>{product.name}</span><strong>{task.name}</strong>
+            {item.activity && <span className="last-care">{item.activity.minute} ・ {item.activity.person}</span>}
+          </div>
+          <ChevronRight size={18} />
+        </button>
+        {item.activity?.canUndo && onUndo && <button className="text-button"
+          aria-label={product.name + "の" + task.name + "の完了を取り消す"}
+          onClick={() => onUndo(item.id)}>完了を取り消す</button>}
+      </div>;
+    })}</div>
+  </div>;
 }
 function SettingsPage({ account, homeControls, backupData, data, onReset, onClear, cloud, busy, onRestore, onImport }: { account: string | null; homeControls: ReactNode; backupData: AppData; onImport: (data: AppData) => void; onRestore: (data: AppData) => void; cloud: boolean; busy: boolean; data: AppData; onReset: () => void; onClear: () => void }) {
   return <div className="page narrow"><PageHeading title="設定" subtitle="おうちメンテの使い方を整えます。" /><ThemeControls /><BillingControls />{cloud && account && <><NotificationChannelControls key={"notification-channel:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReminderSettingsControls key={"notifications:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReportControls key={account + ":" + data.homes[0].id} account={account} home={data.homes[0].id} disabled={busy} /></>}{homeControls}<div className="settings-group"><h2>おうち</h2><p>{data.homes[0].name} ・ 製品 {data.products.length}件</p></div><div className="settings-group"><h2>データ管理</h2><p><Archive size={16} /> {cloud ? "記録はアカウント専用のクラウドに保存されます。別の端末はログイン・再読み込みすると最新の記録を確認できます。" : "記録はこの端末のブラウザ内に保存されます。機種変更や別のブラウザには自動で引き継がれません。ブラウザのデータ削除・プライベートブラウズの終了で失われるため、定期的にバックアップを保存してください。別のタブで記録が更新されると最新の内容を表示します。編集中のフォームは閉じるため、改めて内容を確認してください。"}</p></div><InstallControls /><PushControls cloud={cloud} /><CalendarControls data={data} />{cloud && data.homes[0].role === "owner" && <CloudImportControls busy={busy} onImport={onImport} />}<BackupControls data={backupData} cloud={cloud} busy={busy} onRestore={onRestore} /><CloudAccount disabled={busy} />{!cloud && <><button className="reset-button" onClick={onClear}>空の状態から始める</button><button className="reset-button" onClick={onReset}>デモデータを復元</button></>}<p><Link href="/about">おうちメンテについて・使い方</Link></p><p className="version">おうちメンテ v0.1.0 ・ MVP</p></div>;

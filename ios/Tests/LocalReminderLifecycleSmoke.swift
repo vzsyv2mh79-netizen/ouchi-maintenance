@@ -3,6 +3,7 @@ import UserNotifications
 import OuchiCore
 
 @MainActor private final class TestReminderPreferences: LocalReminderPreferences {
+    var localDelays: Data?
     var account: UUID?
 }
 @MainActor private final class TestNotificationBackend: LocalNotificationBackend {
@@ -71,6 +72,31 @@ import OuchiCore
         let now = formatter.date(from: "2026-10-10T23:59:00Z")!
         let backend = TestNotificationBackend(), preferences = TestReminderPreferences()
         let reminders = LocalReminders(backend: backend, preferences: preferences, now: { now })
+        do {
+            let testClock = formatter.date(from: "2026-10-16T23:59:00Z")!
+            let center = TestNotificationBackend(), prefs = TestReminderPreferences()
+            let local = LocalReminders(backend: center, preferences: prefs, now: { testClock })
+            let task = household.tasks[0]
+            let active = try await local.enable(data: household, account: account)
+            precondition(active && center.pending.count == 30)
+            let tomorrow = try await local.changeDelay(for: task, choice: .tomorrow, data: household, account: account)
+            precondition(tomorrow && center.pending.count == 29 && local.delay(for: task, account: other) == nil)
+            let saturday = try await local.changeDelay(for: task, choice: .saturday, data: household, account: account)
+            precondition(saturday && center.pending.count == 23)
+            let reboot = LocalReminders(backend: center, preferences: prefs, now: { testClock })
+            let refreshed = try await reboot.reconcile(data: household, account: account)
+            precondition(refreshed && center.pending.count == 23 && reboot.delay(for: task, account: account) == "2026-10-24")
+            let resumed = try await reboot.changeDelay(for: task, choice: nil, data: household, account: account)
+            precondition(resumed && center.pending.count == 30 && prefs.localDelays == nil)
+            _ = try await reboot.changeDelay(for: task, choice: .saturday, data: household, account: account)
+            let fresh = try String(contentsOf: fixtures.appendingPathComponent("web-backup.json"), encoding: .utf8)
+                .replacingOccurrences(of: "2026-10-17", with: "2026-10-24")
+            let updated = try await reboot.reconcile(data: Backup.decode(Data(fresh.utf8)), account: account)
+            precondition(updated && prefs.localDelays == nil)
+            _ = try await reboot.changeDelay(for: task, choice: .tomorrow, data: household, account: account)
+            let cleared = await reboot.reset(clearPreference: true)
+            precondition(cleared && prefs.localDelays == nil && center.pending.isEmpty)
+        }
         let custom = try ReminderSchedule(minuteOfDay: 360, weekdays: Array(1...7), leadDays: 3, includeOverdue: false)
         do { _ = try await reminders.enable(data: household, account: account, schedule: custom); fatalError("unverified custom expiry accepted") }
         catch { precondition(error as? CloudError == .invalidInput) }

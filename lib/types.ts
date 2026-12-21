@@ -11,6 +11,6 @@ export type MaintenanceTask = {
   lastCompletedAt?: string; nextDueAt: string; sourceKind: SourceKind; sourceUrl?: string; sourceNote?: string; sourceFrequency?: string;
 };
 export type MaintenanceHistory = {
-  id: string; taskId: string; productId: string; completedAt: string; note?: string;
+  id: string; taskId: string; productId: string; completedAt: string; note?: string; activity?: {person: string; minute: string; canUndo: boolean};
 };
 export type AppData = { homes: Home[]; products: Product[]; tasks: MaintenanceTask[]; history: MaintenanceHistory[] };

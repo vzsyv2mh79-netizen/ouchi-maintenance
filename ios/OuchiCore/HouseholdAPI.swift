@@ -171,6 +171,13 @@ public struct HouseholdAPI: Sendable {
         // Mutations are never retried automatically after an ambiguous network failure.
     }
 
+    public func undoCompletion(historyID: String, token: String) async throws {
+        guard UUID(uuidString: historyID) != nil else { throw CloudError.invalidInput }
+        let bytes = try await send(path: "rest/v1/rpc/undo_maintenance_completion", token: token,
+                                   body: JSONEncoder().encode(["history_id": historyID]))
+        guard bytes.isEmpty || bytes == Data("null".utf8) else { throw CloudError.malformedResponse }
+    }
+
     public func saveProduct(_ product: Appliance, creating: Bool, tasks: [CareTask] = [], token: String) async throws {
         try product.validate()
         guard creating || tasks.isEmpty else { throw CloudError.invalidInput }
@@ -186,19 +193,28 @@ public struct HouseholdAPI: Sendable {
             try await write(table: "products", id: product.id, body: cloudBody(product, nullable: ["purchaseDate", "installedDate", "memo"]), creating: false, token: token)
         }
     }
-    public func saveTask(_ task: CareTask, creating: Bool, token: String) async throws {
+    public func saveTask(_ task: CareTask, creating: Bool, original: CareTask? = nil, token: String) async throws {
         try task.validate()
-        try await write(table: "maintenance_tasks", id: task.id, body: cloudBody(task, nullable: ["lastCompletedAt", "sourceUrl", "sourceNote", "sourceFrequency"]), creating: creating, token: token)
+        var condition = ""
+        if !creating {
+            guard let original, original.id == task.id, original.productId == task.productId,
+                  original.lastCompletedAt == task.lastCompletedAt else { throw CloudError.invalidInput }
+            try original.validate()
+            let last = original.lastCompletedAt.map { "eq." + $0 } ?? "is.null"
+            condition = "&lastCompletedAt=" + last + "&nextDueAt=eq." + original.nextDueAt
+                + "&intervalDays=eq." + String(original.intervalDays)
+        }
+        try await write(table: "maintenance_tasks", id: task.id, body: cloudBody(task, nullable: ["lastCompletedAt", "sourceUrl", "sourceNote", "sourceFrequency"]), creating: creating, token: token, condition: condition)
     }
     private func cloudBody<T: Encodable>(_ value: T, nullable: [String]) throws -> Data {
         var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
         for key in nullable where object[key] == nil { object[key] = NSNull() }
         return try JSONSerialization.data(withJSONObject: object)
     }
-    private func write(table: String, id: String, body: Data, creating: Bool, token: String) async throws {
+    private func write(table: String, id: String, body: Data, creating: Bool, token: String, condition: String = "") async throws {
         guard let uuid = UUID(uuidString: id) else { throw CloudError.invalidInput }
         let data = try await send(path: "rest/v1/" + table, token: token, body: body,
-                                  query: creating ? "select=id" : "id=eq.\(uuid.uuidString.lowercased())&select=id",
+                                  query: creating ? "select=id" : "id=eq.\(uuid.uuidString.lowercased())&select=id" + condition,
                                   method: creating ? "POST" : "PATCH", representation: true)
         struct Row: Decodable { let id: String }
         let rows = try JSONDecoder().decode([Row].self, from: data)

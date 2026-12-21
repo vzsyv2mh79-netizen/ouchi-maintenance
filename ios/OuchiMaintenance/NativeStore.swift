@@ -2342,6 +2342,32 @@ struct FormalChannelSelection {
         }
         #endif
     }
+    func snoozedUntil(_ task: CareTask) -> String? {
+        guard let account = snapshotAccount else { return nil }
+        return reminders.delay(for: task, account: account)
+    }
+
+    func snooze(_ task: CareTask, choice: CareSnooze.Choice?) async {
+        guard !busy, signedIn, !showingOfflineSnapshot, remindersEnabled, !sandboxBillingConfigured,
+              let account = snapshotAccount, let data = household,
+              data.tasks(in: homeID).contains(where: { $0.id == task.id }) else { return }
+        let expected = generation
+        busy = true
+        defer { if generation == expected { busy = false } }
+        do {
+            let accepted = try await reminders.changeDelay(for: task, choice: choice, data: data, account: account)
+            guard expected == generation, snapshotAccount == account else { return }
+            if !accepted { remindersEnabled = reminders.enabled(account: account); message = "通知設定と最新の予定を確認してください。" }
+        } catch {
+            guard expected == generation, snapshotAccount == account else { return }
+            // Rebuild the previous schedule if the OS accepted only part of a replacement.
+            let restored = (try? await reminders.reconcile(data: data, account: account)) ?? false
+            guard expected == generation, snapshotAccount == account else { return }
+            remindersEnabled = restored
+            message = restored ? "通知の延期を変更できませんでした。" : "通知の再予約に失敗しました。設定から通知を確認してください。"
+        }
+    }
+
     func setReminders(_ enabled: Bool) async {
         guard !busy else { return }
         busy = true
@@ -2420,6 +2446,8 @@ struct FormalChannelSelection {
         let expected = generation
         do {
             let credentials = try await session.credentials()
+            guard expected == generation else { return }
+            guard snapshotAccount == credentials.user.id else { throw CloudError.unavailable }
             try await api.complete(task: task.id, token: credentials.access_token)
             let fresh = try await api.load(token: credentials.access_token)
             guard expected == generation else { return }
@@ -2440,10 +2468,22 @@ struct FormalChannelSelection {
               creating ? !data.products.contains(where: { $0.id == value.id }) : data.products.contains(where: { $0.id == value.id && $0.homeId == value.homeId }) else { return false }
         return await save { api, token in try await api.saveProduct(value, creating: creating, tasks: tasks, token: token) }
     }
-    func saveTask(_ value: CareTask, creating: Bool) async -> Bool {
+    func undoCompletion(_ item: CareHistory) async {
+        guard !showingOfflineSnapshot, household?.history(in: homeID).contains(where: {
+            $0.id == item.id && $0.activity?.canUndo == true
+        }) == true else { return }
+        let saved = await save(failureHint: "取り消せるのは、自分の完了から10分以内で、その後に変更がない場合です。") { api, token in
+            try await api.undoCompletion(historyID: item.id, token: token)
+        }
+        if saved, household?.history.contains(where: { $0.id == item.id }) == false {
+            message = "完了を取り消し、前の予定に戻しました。"
+        }
+    }
+
+    func saveTask(_ value: CareTask, creating: Bool, original: CareTask? = nil) async -> Bool {
         guard let data = household, data.products(in: homeID).contains(where: { $0.id == value.productId }),
               creating ? !data.tasks.contains(where: { $0.id == value.id }) : data.tasks.contains(where: { $0.id == value.id && $0.productId == value.productId }) else { return false }
-        return await save { api, token in try await api.saveTask(value, creating: creating, token: token) }
+        return await save { api, token in try await api.saveTask(value, creating: creating, original: original, token: token) }
     }
     private func save(failureHint: String? = nil, _ mutation: (HouseholdAPI, String) async throws -> Void) async -> Bool {
         guard !busy, let api, let session else { return false }
