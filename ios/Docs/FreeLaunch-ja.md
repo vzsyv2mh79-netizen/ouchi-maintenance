@@ -1,6 +1,12 @@
-# 初回無料版の確認手順
+# 初回無料版と任意の応援チップの確認手順
 
-日本向けの1.0では販売・任意のチップ・購入復元・有料機能を停止する。購入商品を初回提出に含めない。写真の保管と購入履歴を扱う版を出すときはマニフェストと規約を再確認する。プランを契約していなくても、登録、お手入れ、家族共有、端末通知と延期、記録の書き出しを利用できる設計とする。
+日本向け1.0では全機能を無料で提供する。iPhoneの「設定」→「開発を応援する」に任意の一回払いだけを置く。定期購入や写真保管の提供は見送る。応援の有無・金額で機能を変えず、通常操作では購入を求めない。Webでは購入できない。
+
+## チップの確認
+
+- Appleの消費型3商品だけを対象にする（ouchi.tip.small、ouchi.tip.medium、ouchi.tip.large）。希望額は順に100円、300円、1,000円。アプリではStoreKitから取得した金額を確認画面にも表示する。購入保留時は承認を待ち、通信断時は未完了取引を再確認する。処理済みチップを利用権として復元しない。
+- 初期設定では販売停止。公開規約と問い合わせ先、購入データの保持・退会時の処理、本人と取引の紐付け、署名検証、重複処理と返金を確認する。アプリの有効化と別に、認証後の本番台帳でのみ OUCHI_TIP_SALES_ENABLED が true のときにチップを許可する。一般販売用の salesEnabled は false を保つ。サーバーからの許可がない場合に購入画面へ進まないことを確認する。
+- Macでは ios/Testing/create-local-storekit-project.py で生成するローカル専用の署名付きホストでテストする。Apple Sandboxと実機での検証は別途必要。特に審査版とTestFlightでのSandbox取引の検証経路は本番台帳と分け、環境不一致の取引を本番に保存しない。提出前に有料アプリ契約、価格・日本での配信設定、商品ごとの審査画像と説明を確認し、[初回の3商品をアプリと同時に提出する](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-in-app-purchase/)。
 
 ## 変更を確認する
 
@@ -8,7 +14,7 @@
 2. Macで `python3 scripts/test-free-care.py --postgres-bin /path/to/postgres/bin` を実行する。空の一時クラスタを作り、TCP接続を無効にした状態で、同時完了、編集中の取り消し、取り消しの二重送信を試す。既存DBには接続しない。
 3. `swift test --package-path ios` とローカル通知のテストを実行する。通知を延期し、アプリ再起動後も維持すること、再読み込みで期限や完了が変わると解除されること、解除・アカウント変更で混在しないことを確認する。
 4. 実機でカメラの許可、拒否、手入力、候補の訂正と明示検索を確認する。家族の2端末で完了後に再読み込みし、登録済みの予定と通知を照合する。通信できない場合に他端末の完了を即時反映することはできない。
-5. 最終の署名済みアプリに `python3 ios/scripts/verify-store-artifact.py --stage submission --free --team TEAM_ID --app /path/to/OuchiMaintenance.app` を実行する。無料版の設定と署名、登録・退会、ポリシー、データ申告の各検査がすべて必要。サンプル版の画像は提出に使わない。
+5. 最終の署名済みアプリに `python3 ios/scripts/verify-store-artifact.py --stage submission --tips-only --team TEAM_ID --app /path/to/OuchiMaintenance.app` を実行する。無料版の設定と署名、登録・退会、ポリシー、データ申告の各検査がすべて必要。サンプル版の画像は提出に使わない。
 
 ## データベースの変更は未適用
 

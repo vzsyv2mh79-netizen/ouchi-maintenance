@@ -47,6 +47,19 @@
       ]
     },
     {
+      "type": "NSPrivacyCollectedDataTypePurchaseHistory",
+      "data": "Apple consumable tip verification, pending transaction delivery and refund history linked to an account token",
+      "purpose": "app functionality",
+      "linked": true,
+      "tracking": false,
+      "evidence": [
+        "ios/OuchiMaintenance/PurchaseManager.swift",
+        "supabase/migrations/20261010142053_ouchi_verified_transaction_ledger.sql",
+        "docs/PURCHASE-RETENTION-AND-RESTORE.md"
+      ],
+      "gate": "real signed Apple Sandbox, final sale/restore configuration, ledger retention/erasure and live policy must be verified"
+    },
+    {
       "type": "NSPrivacyCollectedDataTypeDeviceID",
       "data": "APNs app/device token and App Attest per-device registration key, linked to app enrollment; not IDFA",
       "purpose": "app functionality",
@@ -112,7 +125,7 @@
     "https://developer.apple.com/documentation/technotes/tn3184-adding-data-collection-details-to-your-privacy-manifest",
     "https://developer.apple.com/documentation/bundleresources/describing-data-use-in-privacy-manifests"
   ],
-  "workingTreeAddition": "Free-only draft. Five manifest categories including DeviceID for intended account closure. No purchase recovery or attachment storage. Camera frames stay on device. Confirmed model numbers sent for lookup or saved as household content need separate review. New live completions link an account to an event and Tokyo time. No family name is persisted in the live activity field of offline copies or exports.",
+  "workingTreeAddition": "Free features with optional consumable tips. Six categories including purchase history and DeviceID for recovery and account closure. No subscriptions or attachment storage. Camera frames stay on device. Confirmed model numbers sent for lookup or saved as household content need separate review. New live completions link an account to an event and Tokyo time. No family name is persisted in the live activity field of offline copies or exports.",
   "officialReviewDate": "2026-10-13",
   "requiredReasonAPIReview": {
     "status": "source_unsigned_release_and_signed_distribution_manifest_verified",
@@ -160,19 +173,6 @@
         "docs/ATTACHMENT-SERVICE-RELEASE.md"
       ],
       "gate": "formal upload/storage service and submitted-build configuration, shared-access limits, image/PDF retention and processors must be verified"
-    },
-    {
-      "type": "NSPrivacyCollectedDataTypePurchaseHistory",
-      "data": "verified Apple purchase/renewal/tip/restore transaction history linked by account token",
-      "purpose": "app functionality",
-      "linked": true,
-      "tracking": false,
-      "evidence": [
-        "ios/OuchiMaintenance/PurchaseManager.swift",
-        "supabase/migrations/20261010142053_ouchi_verified_transaction_ledger.sql",
-        "docs/PURCHASE-RETENTION-AND-RESTORE.md"
-      ],
-      "gate": "real signed Apple Sandbox, final sale/restore configuration, ledger retention/erasure and live policy must be verified"
     }
   ]
 }

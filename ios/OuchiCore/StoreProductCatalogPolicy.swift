@@ -74,9 +74,15 @@ public struct StoreProductDescriptor: Equatable, Sendable {
 }
 
 public enum StoreProductCatalogPolicy {
+    public static let tips = ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"]
+    public static func requestedIDs(tips includeTips: Bool, subscriptions: Bool) -> Set<String> {
+        var ids = Set(includeTips ? tips : [])
+        if subscriptions { ids.formUnion(["ouchi.premium.monthly", "ouchi.premium.annual"]) }
+        return ids
+    }
     public static func eligibleProductIDs(_ products: [StoreProductDescriptor]) throws -> Set<String> {
         guard Set(products.map(\.id)).count==products.count else { throw CloudError.malformedResponse }
-        let tipIDs:Set<String>=["ouchi.tip.small","ouchi.tip.medium","ouchi.tip.large"]
+        let tipIDs = Set(tips)
         var result=Set(products.filter { tipIDs.contains($0.id) && $0.kind == .consumable && $0.subscriptionGroupID==nil && $0.period==nil && $0.periodValue==nil }.map(\.id))
         // Both durations represent the same level of service. Require one verified
         // public StoreKit group before offering either; do not guess missing metadata.

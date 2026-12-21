@@ -1,4 +1,4 @@
-import {billingConfiguration,billingDatabase,verifiedPurchaseAccount,ledgerEntitlementAfterAuth} from '@/lib/billing-server';
+import {billingConfiguration,billingDatabase,verifiedPurchaseAccount,ledgerEntitlementAfterAuth,tipSalesEnabled} from '@/lib/billing-server';
 import {entitlementFromTransactions,type VerifiedTransaction} from '@/lib/billing';
 export const runtime='nodejs';
 export async function GET(request:Request){
@@ -11,7 +11,7 @@ export async function GET(request:Request){
  if(config.storage==='verified-ledger'){
   try{
    const state=await ledgerEntitlementAfterAuth(db,token.slice(7),user.id,purchaseAccount,config.environment);
-   return Response.json({...state,salesEnabled:false,purchaseAccountToken:purchaseAccount},{headers});
+   return Response.json({...state,salesEnabled:false,...(tipSalesEnabled(config)?{tipSalesEnabled:true}:{}),purchaseAccountToken:purchaseAccount},{headers});
   }catch{return Response.json({error:'契約状態を確認できません。'},{status:503,headers});}
  }
  const result=await db.from('ouchi_sandbox_transactions').select('payload').eq('user_id',user.id).eq('app_epoch_id',purchaseAccount);

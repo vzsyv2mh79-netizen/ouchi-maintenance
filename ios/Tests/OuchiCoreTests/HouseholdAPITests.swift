@@ -4,6 +4,25 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
+    func testProductionTipsRequireSeparateConsentAndNeverUnlockPremium() throws {
+        func rights(_ tips: Bool?, plans: Bool = false, account: String = UUID().uuidString) throws -> VerifiedEntitlement {
+            var payload: [String: Any] = ["plan": "free", "environment": "Production",
+                                         "purchaseAccountToken": account, "salesEnabled": plans]
+            payload["tipSalesEnabled"] = tips
+            return try JSONDecoder().decode(VerifiedEntitlement.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let offer = try rights(true)
+        XCTAssertTrue(offer.canOffer(subscription: false, in: .production))
+        XCTAssertFalse(offer.canOffer(subscription: true, in: .production))
+        XCTAssertFalse(offer.canOffer(subscription: false, in: .sandbox))
+        XCTAssertFalse(offer.premiumIsCurrent(expectedEnvironment: .production))
+        XCTAssertFalse(try rights(nil, plans: true).canOffer(subscription: false, in: .production))
+        XCTAssertFalse(try rights(false).canOffer(subscription: false, in: .production))
+        XCTAssertFalse(try rights(true, account: "00000000-0000-0000-0000-000000000000").canOffer(subscription: false, in: .production))
+        XCTAssertEqual(StoreProductCatalogPolicy.requestedIDs(tips: true, subscriptions: false),
+                       ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"])
+    }
+
     func testScannerOnlyOffersPlausibleModelTokens() {
         XCTAssertEqual(ProductLookup.scannedModels("品番：ＫＩ － ＲＸ７５ ki-rx75"), ["KI-RX75"])
         XCTAssertEqual(ProductLookup.scannedModels("ADW-L40B(W) / VC-CLW33(C)"), ["ADW-L40B(W)", "VC-CLW33(C)"])

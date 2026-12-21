@@ -6,6 +6,7 @@ const moduleURL=code=>`data:text/javascript;base64,${Buffer.from(code).toString(
 const compile=path=>ts.transpileModule(readFileSync(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const user='11111111-1111-4111-8111-111111111111',epoch='22222222-2222-4222-8222-222222222222';
 const stub=moduleURL(`
+export function tipSalesEnabled(){return globalThis.billingRouteHarness.tips===true;}
 export function billingConfiguration(){return {storage:globalThis.billingRouteHarness.ledger?'verified-ledger':'sandbox-legacy'};}
 export async function persistBillingTransaction(db,config,signed,transaction){const h=globalThis.billingRouteHarness;h.persistedSigned=signed;h.persistedStorage=config.storage;const result=await db.rpc('synthetic',{payload:transaction});if(result.error)throw Error('database');}
 export async function ledgerEntitlementAfterAuth(db,token,user,epoch){const h=globalThis.billingRouteHarness;h.readScope=[token,user,epoch];if(h.ledgerReadError)throw Error('read');return h.ledgerState;}
@@ -43,6 +44,10 @@ test('billing routes gate writes and rights on verified current enrollment',asyn
   h.ledger=true;assert.equal((await POST(request())).status,200);assert.equal(h.persistedSigned,'synthetic');assert.equal(h.persistedStorage,'verified-ledger');
   h.ledgerState={plan:'premium',environment:'Sandbox',productId:transaction.productId,expiresAt:transaction.expiresAt};
   response=await get();assert.equal((await response.json()).plan,'premium');assert.deepEqual(h.readScope,['synthetic',user,epoch]);
+  h.ledgerState={plan:'free',environment:'Production'};
+  assert.equal((await (await get()).json()).tipSalesEnabled,undefined);
+  h.tips=true;
+  assert.deepEqual(await (await get()).json(),{plan:'free',environment:'Production',tipSalesEnabled:true,salesEnabled:false,purchaseAccountToken:epoch});
   h.ledgerReadError=true;response=await get();assert.equal(response.status,503);assert.equal((await response.json()).plan,undefined);
  }finally{delete globalThis.billingRouteHarness;}
 });

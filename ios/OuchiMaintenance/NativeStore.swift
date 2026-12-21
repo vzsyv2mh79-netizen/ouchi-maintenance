@@ -267,7 +267,8 @@ struct FormalChannelSelection {
     private var releaseFixtureAttachments: AttachmentAPI?
     private var releaseFixtureOffer: SubscriptionOfferDisclosure?
     private var releaseFixturePurchasesEnabled = false
-    init(localStoreKitWindow: NSWindow, household: HouseholdAPI, session: SessionController, billing: BillingAPI, account: UUID, allowPurchases: Bool = false,
+    private var releaseFixtureTipsOnly = false
+    init(localStoreKitWindow: NSWindow, household: HouseholdAPI, session: SessionController, billing: BillingAPI, account: UUID, allowPurchases: Bool = false, tipsOnly: Bool = false,
          attachments: AttachmentAPI? = nil, offer: SubscriptionOfferDisclosure? = nil) throws {
         guard Bundle.main.bundleIdentifier == "dev.ouchi.review.storekit.catalog",
               Bundle(for: NativeStore.self).bundleIdentifier == "dev.ouchi.review.storekit.catalog.tests",
@@ -278,6 +279,7 @@ struct FormalChannelSelection {
         releaseFixtureBilling = billing
         releaseFixtureAttachments = attachments; releaseFixtureOffer = offer
         releaseFixturePurchasesEnabled = allowPurchases
+        releaseFixtureTipsOnly = tipsOnly
         isUIReviewSample = true; snapshotAccount = account; signedIn = true
     }
     func replaceReleaseFixtureBinding() throws {
@@ -1379,12 +1381,15 @@ struct FormalChannelSelection {
     }
     func releaseNewPurchaseConfigured(subscription: Bool) -> Bool {
         #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
-        if releaseFixtureBilling != nil { return releaseFixturePurchasesEnabled }
+        if releaseFixtureBilling != nil { return releaseFixturePurchasesEnabled && !(subscription && releaseFixtureTipsOnly) }
         #endif
         guard releasePurchaseEnvironment != nil, releasePurchaseDisclosureLinks != nil else { return false }
         if subscription && releaseSubscriptionDisclosure == nil { return false }
         let key = subscription ? "OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED" : "OUCHI_RELEASE_TIPS_ENABLED"
         return Bundle.main.infoDictionary?[key] as? Bool == true
+    }
+    var tipsOnlyConfigured: Bool {
+        releaseNewPurchaseConfigured(subscription: false) && !releaseNewPurchaseConfigured(subscription: true)
     }
     func releasePurchaseSalesAvailable(subscription: Bool) -> Bool {
         guard releaseNewPurchaseConfigured(subscription: subscription), signedIn,
@@ -1395,7 +1400,7 @@ struct FormalChannelSelection {
         if subscription, let offer = releaseSubscriptionDisclosure {
             guard let usage = releaseAttachmentCapacity, offer.matchesCapacity(usage) else { return false }
         }
-        return environment == .sandbox || rights.salesEnabled
+        return rights.canOffer(subscription: subscription, in: environment)
     }
     func loadReleasePurchaseProducts() async {
         guard !busy, signedIn, releaseEntitlement != nil,
@@ -1403,7 +1408,7 @@ struct FormalChannelSelection {
         busy = true
         let expected = generation, revision = accountBindingRevision
         defer { if expected == generation { busy = false } }
-        if let offer = releaseSubscriptionDisclosure {
+        if releaseNewPurchaseConfigured(subscription: true), let offer = releaseSubscriptionDisclosure {
             releaseAttachmentCapacity = nil
             do {
                 guard let session, let account = releaseBillingAccount else { throw CloudError.authenticationRequired }
@@ -1423,7 +1428,10 @@ struct FormalChannelSelection {
             }
         }
         guard !Task.isCancelled, expected == generation, revision == accountBindingRevision else { return }
-        do { try await releasePurchases.load() }
+        do {
+            try await releasePurchases.load(tips: releasePurchaseSalesAvailable(subscription: false),
+                                            subscriptions: releaseNewPurchaseConfigured(subscription: true))
+        }
         catch {
             if !Task.isCancelled, expected == generation, revision == accountBindingRevision {
                 message = "ストアの価格を取得できません。通信を確認し、再度お試しください。"
@@ -1454,8 +1462,8 @@ struct FormalChannelSelection {
                   rights.environment == environment.rawValue, rights.purchaseAccountToken == epoch,
                   releasePurchaseEpoch == epoch else { throw CancellationError() }
             releaseEntitlement = rights
-            guard environment == .sandbox || rights.salesEnabled else {
-                message = "新しい購入は現在受け付けていません。既存の記録や購入の復元は利用できます。"
+            guard rights.canOffer(subscription: subscription, in: environment) else {
+                message = subscription ? "新しい購入は現在受け付けていません。既存の記録や購入の復元は利用できます。" : "現在は応援を受け付けていません。すべての基本機能を引き続き使えます。"
                 return
             }
             if subscription && rights.premiumIsCurrent(expectedEnvironment: environment) {
@@ -1500,7 +1508,7 @@ struct FormalChannelSelection {
         } catch PurchaseManager.PurchaseError.purchaseInProgress {
             if expected == generation, revision == accountBindingRevision { message = "購入処理が進行中です。結果が出るまでお待ちください。" }
         } catch PurchaseManager.PurchaseError.purchaseNotActive {
-            if expected == generation, revision == accountBindingRevision { message = "返金済みか期限切れの購入です。有効な契約として扱っていません。購入の復元から確認してください。" }
+            if expected == generation, revision == accountBindingRevision { message = subscription ? "返金済みか期限切れの購入です。有効な契約として扱っていません。購入の復元から確認してください。" : "取り消されたチップです。購入結果を確認してください。" }
         } catch {
             if !Task.isCancelled, expected == generation, revision == accountBindingRevision {
                 releaseEntitlement = nil; releasePurchases.markRetryNeeded()
@@ -1596,7 +1604,7 @@ struct FormalChannelSelection {
         } catch {
             if !Task.isCancelled, expected == generation, revision == accountBindingRevision {
                 releaseEntitlement = nil; releasePurchases.markRetryNeeded()
-                if notifyFailure { message = "契約状態を確認できません。通信とログイン状態を確認し、もう一度お試しください。" }
+                if notifyFailure { message = "購入状況を確認できません。通信とログイン状態を確認し、もう一度お試しください。" }
             }
         }
     }

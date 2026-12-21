@@ -35,6 +35,14 @@ public struct VerifiedEntitlement: Decodable, Sendable {
     public enum Plan: String, Decodable, Sendable { case free, premium }
     public let plan: Plan
     public let salesEnabled: Bool
+    public let tipSalesEnabled: Bool?
+    /// A verified account still requires a separate server decision for each offer.
+    public func canOffer(subscription: Bool, in store: BillingEnvironment) -> Bool {
+        guard environment == store.rawValue, let account = purchaseAccountToken,
+              account != UUID(uuidString: "00000000-0000-0000-0000-000000000000") else { return false }
+        if store == .sandbox { return !salesEnabled && tipSalesEnabled != true }
+        return subscription ? salesEnabled : tipSalesEnabled == true
+    }
     public let environment: String?
     public let expiresAt: Double?
     public let productId: String?
@@ -123,7 +131,7 @@ public struct BillingAPI: Sendable {
         // Only a disabled, unconfigured free Sandbox response may omit its environment.
         let unconfiguredSandbox = environment == .sandbox && result.plan == .free && !result.salesEnabled && result.environment == nil
         guard result.environment == environment.rawValue || unconfiguredSandbox else { throw CloudError.malformedResponse }
-        if environment == .sandbox && result.salesEnabled { throw CloudError.malformedResponse }
+        if environment == .sandbox && (result.salesEnabled || result.tipSalesEnabled == true) { throw CloudError.malformedResponse }
         if let account = result.purchaseAccountToken, account == UUID(uuidString: "00000000-0000-0000-0000-000000000000") { throw CloudError.malformedResponse }
         if result.plan == .premium {
             guard result.purchaseAccountToken != nil else { throw CloudError.malformedResponse }

@@ -254,14 +254,16 @@ final class PurchaseManager: ObservableObject {
         }
         return .init(id:product.id,kind:kind,period:period,periodValue:product.subscription?.subscriptionPeriod.value,subscriptionGroupID:product.subscription?.subscriptionGroupID)
     }
-    func load() async throws {
+    func load(tips: Bool = true, subscriptions: Bool = true) async throws {
         try Task.checkCancellation()
         // A failed reload must not leave previously accepted purchase options active.
         products = []
-        let loaded = try await Product.products(for: ids)
+        let requested = StoreProductCatalogPolicy.requestedIDs(tips: tips, subscriptions: subscriptions)
+        guard !requested.isEmpty else { return }
+        let loaded = try await Product.products(for: requested)
         try Task.checkCancellation()
         let eligible=try StoreProductCatalogPolicy.eligibleProductIDs(loaded.map(descriptor))
-        products = loaded.filter { eligible.contains($0.id) }
+        products = loaded.filter { requested.contains($0.id) && eligible.contains($0.id) }
     }
     func purchase(_ product: Product, account: UUID) async throws -> Outcome {
         guard ids.contains(product.id), product.type == expectedType(for: product.id),

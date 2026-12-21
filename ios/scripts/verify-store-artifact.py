@@ -232,10 +232,20 @@ FREE_DISABLED = (
     'OUCHI_ATTACHMENTS_ENABLED', 'OUCHI_REPORTS_ENABLED', 'OUCHI_REMINDER_SETTINGS_ENABLED',
 )
 
-def free_launch_checks(info, manifest):
-    """Extra constraints on the initial, fully free binary. Never replace submission checks."""
-    errors = [key+' must be explicitly false for free launch'
-              for key in FREE_DISABLED if info.get(key) is not False]
+def free_launch_checks(info, manifest, *, tips_only=False):
+    """Additional checks for two mutually exclusive free-feature release profiles."""
+    required = {'OUCHI_RELEASE_TIPS_ENABLED', 'OUCHI_RELEASE_PURCHASE_RECOVERY_ENABLED'} if tips_only else set()
+    errors = [key+' must be explicitly '+str(key in required).lower()+' for this launch'
+              for key in FREE_DISABLED if info.get(key) is not (key in required)]
+    if tips_only:
+        for key in ('OUCHI_PURCHASE_DISCLOSURES_REVIEWED', 'SKIncludeConsumableInAppPurchaseHistory'):
+            if info.get(key) is not True:
+                errors.append(key+' must be explicitly true for tips')
+        if info.get('OUCHI_RELEASE_PURCHASE_ENVIRONMENT') != 'Production':
+            errors.append('Tips require the production purchase environment')
+        if info.get('OUCHI_SANDBOX_REVIEW_SERVER') is not False:
+            errors.append('Disable the Sandbox review server for tips')
+        errors.extend(collection_privacy_checks(manifest, {key: True for key in required}))
     if info.get('IOS_SANDBOX_BILLING') is not False and info.get('IOS_SANDBOX_BILLING') != 'NO':
         errors.append('IOS_SANDBOX_BILLING must be off for free launch')
     usage = info.get('NSCameraUsageDescription')
@@ -243,9 +253,10 @@ def free_launch_checks(info, manifest):
         errors.append('Explain optional camera model scanning')
     if isinstance(manifest, dict):
         for item in manifest.get('NSPrivacyCollectedDataTypes') or []:
-            if isinstance(item, dict) and item.get('NSPrivacyCollectedDataType') in (
-                'NSPrivacyCollectedDataTypePurchaseHistory', 'NSPrivacyCollectedDataTypePhotosorVideos'
-            ):
+            if not isinstance(item, dict):
+                continue
+            category = item.get('NSPrivacyCollectedDataType')
+            if category == 'NSPrivacyCollectedDataTypePhotosorVideos' or (not tips_only and category == 'NSPrivacyCollectedDataTypePurchaseHistory'):
                 errors.append('Review unexpected collection for free launch: '+item['NSPrivacyCollectedDataType'])
     return errors
 
@@ -256,14 +267,17 @@ def main():
     parser.add_argument('--team',required=True)
     parser.add_argument('--bundle-id',default='jp.ouchi.maintenance')
     parser.add_argument('--version',default='1.0')
-    parser.add_argument('--free',action='store_true',help='Also require the free-only launch configuration')
+    profile=parser.add_mutually_exclusive_group()
+    profile.add_argument('--tips-only',action='store_true',help='Require free features and only consumable tips')
+    profile.add_argument('--free',action='store_true',help='Also require the free-only launch configuration')
     args=parser.parse_args()
     info=plistlib.loads((args.app/'Info.plist').read_bytes());errors=configuration_checks(info,args.stage)
     try:manifest=plistlib.loads((args.app/'PrivacyInfo.xcprivacy').read_bytes())
     except (OSError,plistlib.InvalidFileException):manifest=None
     errors.extend(privacy_checks(manifest))
     errors.extend(collection_privacy_checks(manifest,info))
-    if args.free: errors.extend(free_launch_checks(info,manifest))
+    if args.free or args.tips_only:
+        errors.extend(free_launch_checks(info,manifest,tips_only=args.tips_only))
     encryption_errors=encryption_dependency_checks(args.app) if info.get('ITSAppUsesNonExemptEncryption') is False else None
     if encryption_errors is not None:errors.extend(encryption_errors)
     for name,expected in [('CFBundleIdentifier',args.bundle_id),('CFBundleShortVersionString',args.version)]:

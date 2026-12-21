@@ -167,3 +167,24 @@ test('restore factory is independently disabled and pins actual SDK clients to S
  }
  // Synthetic in-memory signing key, patched SDK methods, no network or purchase.
 });
+
+test('only the reviewed production ledger can opt in to tips, independently of plans',()=>{
+ const previous={VERCEL_ENV:process.env.VERCEL_ENV,OUCHI_TIP_SALES_ENABLED:process.env.OUCHI_TIP_SALES_ENABLED};
+ const config={bundleId:'jp.ouchi.maintenance',appAppleId:6823150600,environment:'Production',storage:'verified-ledger'};
+ try{
+  process.env.VERCEL_ENV='production';
+  delete process.env.OUCHI_TIP_SALES_ENABLED;
+  assert.equal(server.tipSalesEnabled(config),false);
+  process.env.OUCHI_TIP_SALES_ENABLED='true';
+  assert.equal(server.tipSalesEnabled(config),true);
+  for(const change of [{appAppleId:1},{bundleId:'other'},{storage:'sandbox-legacy'},{environment:'Sandbox'}]){
+   assert.equal(server.tipSalesEnabled({...config,...change}),false);
+  }
+  process.env.VERCEL_ENV='preview';
+  assert.equal(server.tipSalesEnabled(config),false);
+ }finally{
+  for(const [key,value] of Object.entries(previous)){
+   if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }
+ }
+});

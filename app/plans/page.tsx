@@ -1,2 +1,16 @@
 import Link from 'next/link';
-export default function Plans(){return <main className="page narrow"><h1>プランと開発の応援</h1><p>現在は無料で利用できます。購入・請求はまだ開始していません。</p><section className="settings-group"><h2>無料で使えること</h2><p>家電とお手入れの登録、完了履歴、次回予定、家族共有、標準のお手入れ通知、品番照合、カレンダー・バックアップの書き出しを引き続き無料で使えます。</p></section><section className="settings-group"><h2>今後の有料プラン</h2><p>写真・保証書の保管、通知の細かな設定、お手入れレポートを検討しています。これらの追加機能は準備中で、まだ購入できません。</p><p>料金案は月額300円・年額3,000円です。確定した販売価格ではありません。購入を開始する際には、ストアの実際の価格・期間・自動更新・利用できる機能と解約方法をお知らせします。</p><p>契約が終了しても、既存のお手入れ記録の閲覧・書き出しは維持します。</p></section><section className="settings-group"><h2>開発を応援する</h2><p>任意の一回払いです。サブスクリプションにはならず、機能の追加もありません。</p><p>100円・300円・1,000円を初期案として検討しています。現在は準備中で、支払いはできません。</p></section><p><Link href="/">アプリに戻る</Link></p></main>;}
+export default function Plans(){
+  return <main className="page narrow">
+    <h1>ご利用料金と開発の応援</h1>
+    <section className="settings-group">
+      <h2>無料で使えること</h2>
+      <p>家電とお手入れの登録、完了履歴、次回予定、家族共有、通知、品番照合、カレンダーや記録の書き出しを無料で使えます。</p>
+    </section>
+    <section className="settings-group">
+      <h2>開発を応援する</h2>
+      <p>応援チップは任意の一回払いです。自動更新はありません。応援の有無や金額で使える機能は変わりません。</p>
+      <p>iPhone版の設定に「開発を応援する」が表示されている場合に、Appleの購入画面で金額を確認できます。Web版では購入できません。</p>
+    </section>
+    <p><Link href="/">アプリに戻る</Link></p>
+  </main>;
+}

@@ -119,7 +119,7 @@ private struct LocalRegistrationClosureRecoveryView: View {
         Form {
             Section("この端末の未完了処理") {
                 Text("アプリを閉じた際に残った、端末登録の終了記録を確認します。ログイン情報が残っている場合は実行できません。")
-                Text("端末登録の情報だけを整理します。サーバー側の退会申請、記録の削除、Appleの定期購入の解約は行いません。")
+                Text("端末登録の情報だけを整理します。サーバー側の退会申請や記録の削除は行いません。")
                 Button("終了記録を再確認") { Task { await store.loadLocalRegistrationClosures() } }
                     .disabled(store.busy)
                 Button("ログイン画面へ戻る") { dismiss() }.disabled(store.busy)
@@ -447,7 +447,17 @@ private struct NativeSettings: View {
     var body: some View {
         NavigationStack {
             Form {
-                if store.releasePurchaseRecoveryConfigured {
+                if store.tipsOnlyConfigured {
+                    Section {
+                        NavigationLink {
+                            TipSupportView()
+                        } label: {
+                            Label("開発を応援する", systemImage: "heart")
+                        }.accessibilityIdentifier("ouchi.tips.entry")
+                    } footer: {
+                        Text("任意の一回払いです。応援しなくてもすべての機能を使えます。")
+                    }
+                } else if store.releasePurchaseRecoveryConfigured {
                     Section("プラン・開発を応援") {
                         NavigationLink("購入と契約の確認") { ReleasePurchaseRecoveryView() }
                     }
@@ -996,9 +1006,13 @@ private struct HelpInformation: View {
             }
             Section("ログイン・購入の確認") {
                 Text("Web版とiPhone版は、同じおうちメンテアカウントでログインしてください。設定の「ログイン中」でメールアドレスを確認できます。Appleの購入に使うアカウントと、おうちメンテのログインは別です。")
-                Text("購入・契約の確認機能が利用できる場合は、設定の「購入と契約の確認」から再確認・復元できます。通信を確認し、購入をひもづけたおうちメンテアカウントで操作してください。結果が分からないときは、新しい購入を繰り返さず確認してください。")
-                Link("Appleの定期購入を確認・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
-                Text("解約しても既存の記録は削除しません。記録の閲覧・書き出しは引き続き利用できます。")
+                if store.tipsOnlyConfigured {
+                    Text("応援後に通信が途切れたときは、同じアカウントで「設定」→「開発を応援する」→「未完了の取引を再確認」を選んでください。もう一度購入する必要はありません。")
+                } else if store.releasePurchaseRecoveryConfigured {
+                    Text("設定の「購入と契約の確認」から再確認・復元できます。購入時のおうちメンテアカウントで操作してください。")
+                    Link("Appleの定期購入を確認・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                    Text("解約しても既存の記録は削除しません。記録の閲覧・書き出しは引き続き利用できます。")
+                }
             }
             Section("問い合わせ") {
                 if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
@@ -1052,7 +1066,11 @@ private struct PrivacyInformation: View {
                     Text("登録したファイルは同じ住まいのメンバーも閲覧できます。画像に写った氏名や住所は残ります。PDFは文書の付加情報も含めて送信されます。不要な情報を隠してから登録してください。")
                 }
             }
-            if store.releasePurchaseRecoveryConfigured || store.sandboxBillingConfigured || store.sandboxRestoreConfigured {
+            if store.tipsOnlyConfigured {
+                Section("開発への応援") {
+                    Text("チップの確認、重複処理の防止、返金対応のため、Appleの商品・取引の識別子、日時、取引状況とアカウントに対応する識別子を照合します。運営者がカード番号を受け取ることはありません。")
+                }
+            } else if store.releasePurchaseRecoveryConfigured || store.sandboxBillingConfigured || store.sandboxRestoreConfigured {
                 Section("購入と復元") {
                     Text("利用権の確認と二重処理の防止のため、Appleの取引情報とアカウントに対応する購入用の識別子を照合します。カード番号は運営者が受け取りません。")
                     Text("解約後も記録を閲覧・書き出しできます。ログアウトや退会だけではAppleの定期購入は解約されません。")
@@ -1398,6 +1416,43 @@ private struct SandboxReminderSettingsView: View {
     }
 }
 
+private struct TipSupportView: View {
+    @EnvironmentObject private var store: NativeStore
+    @State private var checked = false
+    private func refresh() async {
+        checked = false
+        await store.loadReleasePurchaseState()
+        guard !Task.isCancelled else { return }
+        await store.loadReleasePurchaseProducts()
+        if !Task.isCancelled { checked = true }
+    }
+
+    var body: some View {
+        Form {
+            ReleaseTipPurchaseSection(purchases: store.releasePurchases)
+            Section("購入後に通信が途切れたら") {
+                Text("処理済みのチップは復元の対象外です。購入が保留中のときは承認をお待ちください。結果が不明なときは、再購入せずに未完了の取引を確認してください。")
+                Button("未完了の取引を再確認") { Task { await refresh() } }.disabled(store.busy)
+                if !checked { ProgressView("確認中") }
+                else if !store.busy && (store.releaseEntitlement == nil || store.releasePurchases.needsRetry) {
+                    Text("確認できませんでした。通信とログイン状態を確認してから、再度お試しください。").font(.caption)
+                } else if !store.busy {
+                    Text("未完了の取引の照会が終わりました。").font(.caption)
+                }
+            }
+            if let links = store.releasePurchaseDisclosureLinks {
+                Section("規約と問い合わせ") {
+                    Link("利用規約", destination: links.terms)
+                    Link("プライバシーポリシー", destination: links.privacy)
+                    Link("問い合わせ", destination: links.support)
+                }
+            }
+        }
+        .navigationTitle("開発を応援する").modifier(AdaptiveNavigationTitle())
+        .task { await refresh() }
+    }
+}
+
 private struct ReleasePurchaseRecoveryView: View {
     @EnvironmentObject private var store: NativeStore
     @Environment(\.dismiss) private var dismiss
@@ -1541,7 +1596,7 @@ private struct ReleaseTipPurchaseSection: View {
     @ObservedObject var purchases: PurchaseManager
     @State private var selected: Product?
     @State private var confirming = false
-    private let tipIDs = ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"]
+    private let tipIDs = StoreProductCatalogPolicy.tips
     private var tips: [Product] {
         tipIDs.compactMap { id in purchases.products.first { $0.id == id && $0.type == .consumable } }
     }
@@ -1552,12 +1607,14 @@ private struct ReleaseTipPurchaseSection: View {
             if store.releasePurchaseEnvironment == .sandbox {
                 Text("購入のテスト環境です。実際の請求はありません。")
             }
-            if !available {
-                Text("購入の準備が確認できません。契約状態を再確認してください。")
+            if store.busy && tips.isEmpty {
+                Text("ストアの価格を確認しています。")
+            } else if !available {
+                Text("現在は応援を受け付けていません。通信と購入状況をご確認ください。")
             } else if tips.isEmpty {
                 Text("ストアの価格を取得できていません。価格を確認するまで購入できません。")
             }
-            ForEach(tips, id: \.id) { product in
+            ForEach(available ? tips : [], id: \.id) { product in
                 Button("\(product.displayPrice)で応援する") { selected = product; confirming = true }
                     .disabled(store.busy || !available)
             }

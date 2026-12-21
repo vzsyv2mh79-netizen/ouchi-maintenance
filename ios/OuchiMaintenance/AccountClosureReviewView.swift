@@ -56,8 +56,10 @@ import Darwin
                 Text("依頼の受付だけでは、アカウントや記録の削除は完了しません。家族の回答がなくても依頼できます。")
                 Text("古い共有記録など、本人の情報を判別できない場合は運営が確認します。依頼のためにメールで連絡する必要はありません。この画面で状況を再確認できます。")
                 Text("必要な記録は、設定の書き出し機能で保存してください。")
-                Text("Appleの定期購入は、退会を依頼しても自動では解約されません。")
-                Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                if Bundle.main.infoDictionary?["OUCHI_RELEASE_SUBSCRIPTIONS_ENABLED"] as? Bool == true {
+                    Text("Appleの定期購入は、退会を依頼しても自動では解約されません。")
+                    Link("Appleの定期購入を確認", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
+                }
                 if !processingExplanation.isEmpty { Text(processingExplanation) }
                 if !ready { Text("現在、退会依頼の送信・オンライン確認は準備中です。") }
             }
