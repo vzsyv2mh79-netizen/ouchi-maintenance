@@ -88,11 +88,27 @@ public struct HouseholdAPI: Sendable {
         if deletingHome && response.url != request.url { throw CloudError.malformedResponse }
         guard (200..<300).contains(response.statusCode) else {
             if response.statusCode == 401 { throw CloudError.authenticationRequired }
+            // Earlier DB versions return 400/P0001 for an unbound or closed
+            // session. Only this exact refusal is equivalent to access denial.
+            if response.url == request.url, [400, 403].contains(response.statusCode),
+               path.hasPrefix("rest/v1/"), data.count <= 4096,
+               let refusal = try? JSONDecoder().decode(DatabaseRefusal.self, from: data),
+               refusal.message == "App account closed",
+               (response.statusCode == 400 && refusal.code == "P0001") ||
+               (response.statusCode == 403 && refusal.code == "42501") {
+                throw RecordAccessError.closedOrUnregistered
+            }
             // Only the home DELETE trigger can establish that family protection stopped this request.
             if deletingHome, response.statusCode == 400, data.count <= 4096,
-               let refusal = try? JSONDecoder().decode(HomeRefusal.self, from: data),
+               let refusal = try? JSONDecoder().decode(DatabaseRefusal.self, from: data),
                refusal.code == "P0001", refusal.message == "Family handoff required" {
                 throw HomeDeletionError.familyStillParticipating
+            }
+            if path == "rest/v1/rpc/edit_maintenance_task", response.url == request.url,
+               response.statusCode == 400, data.count <= 4096,
+               let refusal = try? JSONDecoder().decode(DatabaseRefusal.self, from: data),
+               refusal.code == "P0001", refusal.message == "Task changed" {
+                throw TaskEditError.changed
             }
             // Never expose Auth error bodies, tokens or request credentials in UI logs.
             throw CloudError.rejected(response.statusCode)
@@ -195,33 +211,37 @@ public struct HouseholdAPI: Sendable {
     }
     public func saveTask(_ task: CareTask, creating: Bool, original: CareTask? = nil, token: String) async throws {
         try task.validate()
-        var condition = ""
-        if !creating {
-            guard let original, original.id == task.id, original.productId == task.productId,
-                  original.lastCompletedAt == task.lastCompletedAt else { throw CloudError.invalidInput }
-            try original.validate()
-            let last = original.lastCompletedAt.map { "eq." + $0 } ?? "is.null"
-            condition = "&lastCompletedAt=" + last + "&nextDueAt=eq." + original.nextDueAt
-                + "&intervalDays=eq." + String(original.intervalDays)
+        if creating {
+            try await write(table: "maintenance_tasks", id: task.id, body: cloudBody(task, nullable: ["lastCompletedAt", "sourceUrl", "sourceNote", "sourceFrequency"]), creating: true, token: token)
+            return
         }
-        try await write(table: "maintenance_tasks", id: task.id, body: cloudBody(task, nullable: ["lastCompletedAt", "sourceUrl", "sourceNote", "sourceFrequency"]), creating: creating, token: token, condition: condition)
+        guard let original, original.id == task.id, original.productId == task.productId,
+              original.lastCompletedAt == task.lastCompletedAt else { throw CloudError.invalidInput }
+        try original.validate()
+        struct Edit: Encodable { let original: CareTask; let proposed: CareTask }
+        let response = try await send(path: "rest/v1/rpc/edit_maintenance_task", token: token,
+                                      body: JSONEncoder().encode(Edit(original: original, proposed: task)))
+        guard let saved = try? JSONDecoder().decode(UUID.self, from: response),
+              saved == UUID(uuidString: task.id) else { throw CloudError.malformedResponse }
     }
     private func cloudBody<T: Encodable>(_ value: T, nullable: [String]) throws -> Data {
         var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
         for key in nullable where object[key] == nil { object[key] = NSNull() }
         return try JSONSerialization.data(withJSONObject: object)
     }
-    private func write(table: String, id: String, body: Data, creating: Bool, token: String, condition: String = "") async throws {
+    private func write(table: String, id: String, body: Data, creating: Bool, token: String) async throws {
         guard let uuid = UUID(uuidString: id) else { throw CloudError.invalidInput }
         let data = try await send(path: "rest/v1/" + table, token: token, body: body,
-                                  query: creating ? "select=id" : "id=eq.\(uuid.uuidString.lowercased())&select=id" + condition,
+                                  query: creating ? "select=id" : "id=eq.\(uuid.uuidString.lowercased())&select=id",
                                   method: creating ? "POST" : "PATCH", representation: true)
         struct Row: Decodable { let id: String }
         let rows = try JSONDecoder().decode([Row].self, from: data)
         guard rows.count == 1, UUID(uuidString: rows[0].id) == uuid else { throw CloudError.unavailable }
     }
 
-    private struct HomeRefusal: Decodable { let code: String; let message: String }
+    private struct DatabaseRefusal: Decodable { let code: String; let message: String }
+    public enum RecordAccessError: Error, Equatable { case closedOrUnregistered }
+    public enum TaskEditError: Error, Equatable { case changed }
     public enum HomeDeletionError: Error, Equatable { case familyStillParticipating }
     public enum DeletableRecord: String, Sendable { case product = "products", task = "maintenance_tasks", home = "homes" }
     public func deleteRecord(_ record: DeletableRecord, id: String, token: String) async throws {

@@ -10,7 +10,7 @@ import { PushControls } from "./push-controls";
 
 import Link from "next/link";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Archive, ArrowLeft, CalendarDays, Check, CheckCircle2, ChevronRight,
   ClipboardCheck, Clock3, History, Home, House, Info, LayoutGrid,
@@ -20,11 +20,12 @@ import { categories } from "@/lib/catalog";
 import { addDays, daysUntil, dueLabel, formatLong, formatShort, today } from "@/lib/date";
 import { createSeedData } from "@/lib/seed";
 import { getSupabase } from "@/lib/supabase";
-import { loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
-import { CloudAccount } from "./cloud-account";
+import { householdAccessDenied, loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, TaskChangedError, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
+import { CloudAccount, sharedHomeProtected } from "./cloud-account";
+import { manualTermsUrl } from "@/lib/manual-evidence";
 import { ManualLookupControls } from "./manual-lookup-controls";
 import { HomeControls } from "./home-controls";
-import { selectHome } from "@/lib/homes";
+import { reconcileHome, selectHome } from "@/lib/homes";
 import { CalendarControls } from "./calendar-controls";
 import { CloudImportControls } from "./cloud-import-controls";
 import { InstallControls } from "./install-controls";
@@ -43,8 +44,12 @@ const navItems = [
   { id: "settings", label: "設定", icon: Settings },
 ] as const;
 
-export function MaintenanceApp() {
-  const [data, setData] = useState<AppData>(() => ({ homes: [{ id: "home-1", name: "わが家", kind: "home" }], products: [], tasks: [], history: [] }));
+function emptyHousehold(): AppData {
+  return { homes: [{ id: "home-1", name: "わが家", kind: "home" }], products: [], tasks: [], history: [] };
+}
+
+export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
+  const [data, setData] = useState<AppData>(emptyHousehold);
   const [homeId, setHomeId] = useState("");
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<Tab>("home");
@@ -57,13 +62,39 @@ export function MaintenanceApp() {
   const [authReady, setAuthReady] = useState(() => !getSupabase());
   const [cloudUser, setCloudUser] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<"denied" | "unavailable" | null>(null);
   const [storageError, setStorageError] = useState(false);
   const operation = useRef(false);
   const generation = useRef(0);
   const refreshSequence = useRef(0);
   const localSnapshot = useRef<string | null>(null);
   const [, refreshDate] = useState(0);
+  const discardDeniedHousehold = () => {
+    ++refreshSequence.current;
+    setData(emptyHousehold());
+    setHomeId(""); setSelectedProduct(null); setModal(null);
+    setEditProduct(null); setEditTask(null); setToast(null);
+    setReady(false); setLoadError("denied");
+  };
+  // A user may switch homes or open an editor while a refresh is in flight.
+  // Always reconcile its response against the latest committed selection.
+  const acceptCloud = useRef<(value: AppData) => boolean>(() => false);
+  useLayoutEffect(() => {
+    acceptCloud.current = value => {
+      const target = reconcileHome(data, value, homeId,
+        editTask?.productId ?? editProduct?.id ?? selectedProduct, editTask?.id ?? null);
+      if (!target.id) { discardDeniedHousehold(); return false; }
+      setHomeId(target.id);
+      setData(value);
+      if (target.close) {
+        setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
+        setToast(target.lostHome
+          ? "住まいの共有状態が変わりました。保存先を確認してください。"
+          : "編集していた記録が見つからないため、画面を閉じました。");
+      }
+      return true;
+    };
+  });
   useEffect(() => {
     const client = getSupabase();
     if (!client) return;
@@ -76,10 +107,17 @@ export function MaintenanceApp() {
     if (!authReady) return;
     let active = true;
     generation.current += 1;
-    setHomeId(""); setReady(false); setLoadError(false); setStorageError(false); setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
+    setHomeId(""); setReady(false); setToast(null); setLoadError(null); setStorageError(false); setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
     if (cloudUser) {
-      loadCloud().then((value) => { if (active) { setData(value); setReady(true); } })
-        .catch(() => { if (active) setLoadError(true); });
+      loadCloud().then((value) => { if (active) {
+        if (!value.homes[0]?.id) { discardDeniedHousehold(); return; }
+        setHomeId(value.homes[0].id); setData(value); setReady(true);
+      } })
+        .catch(error => {
+          if (!active) return;
+          if (householdAccessDenied(error)) discardDeniedHousehold();
+          else setLoadError("unavailable");
+        });
     } else {
       try {
         const saved = localStorage.getItem(storageKey);
@@ -118,9 +156,11 @@ export function MaintenanceApp() {
       if (document.visibilityState !== "visible" || operation.current) return;
       const id = ++refreshSequence.current;
       void loadCloud().then(value => {
-        if (listening && id === refreshSequence.current) setData(value);
-      }).catch(() => {
-        if (listening && id === refreshSequence.current) setToast("最新の記録を取得できません。通信状態を確認し、再読み込みしてください。");
+        if (listening && id === refreshSequence.current) acceptCloud.current(value);
+      }).catch(error => {
+        if (!listening || id !== refreshSequence.current) return;
+        if (householdAccessDenied(error)) discardDeniedHousehold();
+        else setToast("最新の記録を取得できません。通信状態を確認し、再読み込みしてください。");
       });
     };
     document.addEventListener("visibilitychange", refresh);
@@ -135,7 +175,7 @@ export function MaintenanceApp() {
     operation.current = true; setBusy(true);
     const currentGeneration = generation.current;
     try {
-      if (cloudUser) { await remote(); const value = await loadCloud(); if (generation.current === currentGeneration) setData(value); }
+      if (cloudUser) { await remote(); const value = await loadCloud(); if (generation.current === currentGeneration && !acceptCloud.current(value)) return; }
       else {
         const expectedSnapshot = localSnapshot.current;
         const write = () => {
@@ -161,14 +201,35 @@ export function MaintenanceApp() {
       if (generation.current === currentGeneration) { setModal(null); setEditProduct(null); setEditTask(null); setToast(message); return true; }
     } catch (cause) {
       if (generation.current === currentGeneration) {
+        if (cloudUser && householdAccessDenied(cause)) {
+          discardDeniedHousehold();
+          return;
+        }
         if (cloudUser && cause && typeof cause === 'object' && 'code' in cause && cause.code === '23503') {
           setToast("関連する記録があるため削除できません。製品の「写真・保証書」で、保存済み・家族共有・削除確認待ちのファイルを先に確認してください。"); return;
+        }
+        if (cloudUser && cause instanceof TaskChangedError) {
+          try {
+            const latest = await loadCloud();
+            if (generation.current !== currentGeneration) return;
+            if (!acceptCloud.current(latest)) return;
+            setEditTask(null);
+            setToast("編集中に内容が変わったため保存せず、最新の記録を表示しました。");
+          } catch (error) {
+            if (generation.current !== currentGeneration) return;
+            if (householdAccessDenied(error)) discardDeniedHousehold();
+            else setLoadError("unavailable");
+          }
+          return;
+        }
+        if (cloudUser && sharedHomeProtected(cause)) {
+          setToast("家族が参加中のため、この住まいは削除できません。"); return;
         }
         if (cause instanceof Error && cause.message === "このバックアップはすでに復元されています。") {
           setToast(cause.message); return;
         }
         setToast(cloudUser ? "保存結果を確認できませんでした。再読み込みして確認してください。" : "端末に保存できませんでした。空き容量やブラウザ設定を確認してください。");
-        if (cloudUser) setLoadError(true);
+        if (cloudUser) setLoadError("unavailable");
       }
     } finally { operation.current = false; setBusy(false); }
   };
@@ -210,7 +271,7 @@ export function MaintenanceApp() {
     void commitChange({ ...data, homes: data.homes.map(h => h.id === currentHome.id ? { ...h, name, kind } : h) }, () => updateHome(currentHome.id, name, kind), "住まいを更新しました");
   };
   const deleteHome = () => {
-    if (data.homes.length < 2 || !window.confirm(`「${currentHome.name}」の製品・お手入れ・履歴をすべて削除しますか？共有している家族の記録も削除されます。`)) return;
+    if (data.homes.length < 2 || !window.confirm(`「${currentHome.name}」の製品・お手入れ・履歴をすべて削除しますか？${cloudUser ? "家族が参加中の住まいは削除できません。" : ""}元に戻せません。`)) return;
     const ids = new Set(view.products.map(p => p.id));
     void commitChange({ ...data, homes: data.homes.filter(h => h.id !== currentHome.id), products: data.products.filter(p => !ids.has(p.id)), tasks: data.tasks.filter(t => !ids.has(t.productId)), history: data.history.filter(h => !ids.has(h.productId)) }, () => removeHome(currentHome.id), "住まいを削除しました");
   };
@@ -223,9 +284,27 @@ export function MaintenanceApp() {
       if (window.confirm("この完了を取り消し、家族の予定も元に戻しますか？完了から10分以内で、その後に変更がない場合に限ります。"))
         void commitChange(data, () => undoCompletion(id), "完了を取り消しました");
     } : undefined} />
-    : <SettingsPage account={cloudUser} key={cloudUser ?? "local"} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
+    : <SettingsPage showPolicies={showPolicies} account={cloudUser} key={JSON.stringify([cloudUser, currentHome.id, currentHome.role])} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
 
-  if (!ready || loadError) return <div className="page narrow"><h1>おうちメンテ</h1><p role="status">{loadError ? "記録を読み込めませんでした。通信状態を確認して再読み込みしてください。" : "記録を読み込み中…"}</p>{loadError && <><button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button><CloudAccount disabled={busy} /></>}</div>;
+  if (!ready || loadError) {
+    const canEnroll = process.env.NEXT_PUBLIC_OUCHI_EXPLICIT_ENROLLMENT_ENABLED === "true";
+    const denied = loadError === "denied";
+    return <main className="household-recovery">
+      <h1>おうちメンテ</h1>
+      <section className="recovery-notice">
+        <p role="status">{denied
+          ? "このログインでは記録を表示できません。"
+          : loadError ? "記録を読み込めませんでした。" : "記録を読み込み中…"}</p>
+        {loadError && <>
+          <p>{denied
+            ? canEnroll ? "「登録状態を確認」を押してください。" : "ログイン中のアカウントを確認してください。"
+            : "通信状態を確認してから、もう一度お試しください。"}</p>
+          {(!denied || !canEnroll) && <button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button>}
+        </>}
+      </section>
+      {loadError && <CloudAccount recovery disabled={busy} showPolicies={showPolicies} />}
+    </main>;
+  }
   return (
     <div className="app-shell" inert={busy}>
       <Sidebar cloud={!!cloudUser} active={tab} onChange={(next) => { setTab(next); setSelectedProduct(null); }} />
@@ -238,7 +317,7 @@ export function MaintenanceApp() {
       {modal === "task" && selectedProduct && <TaskModal productId={selectedProduct} onClose={() => setModal(null)} onSave={addTask} />}
       {editProduct && <ProductModal initial={editProduct} homeId={editProduct.homeId} onClose={() => setEditProduct(null)} onSave={(product) => { void commitChange({ ...data, products: data.products.map(p => p.id === product.id ? product : p) }, () => updateProduct(product), "製品を更新しました"); }} />}
       {editTask && <TaskModal initial={editTask} productId={editTask.productId} onClose={() => setEditTask(null)} onSave={(task) => { void commitChange({ ...data, tasks: data.tasks.map(t => t.id === task.id ? task : t) }, () => updateTask(task, editTask), "項目を更新しました"); }} />}
-      {toast && <div className="toast"><span className="toast-check"><Check size={16} /></span>{toast}</div>}
+      {toast && <div className="toast" role="status"><span className="toast-check"><Check size={16} /></span>{toast}</div>}
     </div>
   );
 }
@@ -341,8 +420,8 @@ function HistoryPage({ data, onOpenProduct, onUndo }: { data: AppData; onOpenPro
     })}</div>
   </div>;
 }
-function SettingsPage({ account, homeControls, backupData, data, onReset, onClear, cloud, busy, onRestore, onImport }: { account: string | null; homeControls: ReactNode; backupData: AppData; onImport: (data: AppData) => void; onRestore: (data: AppData) => void; cloud: boolean; busy: boolean; data: AppData; onReset: () => void; onClear: () => void }) {
-  return <div className="page narrow"><PageHeading title="設定" subtitle="おうちメンテの使い方を整えます。" /><ThemeControls /><BillingControls />{cloud && account && <><NotificationChannelControls key={"notification-channel:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReminderSettingsControls key={"notifications:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReportControls key={account + ":" + data.homes[0].id} account={account} home={data.homes[0].id} disabled={busy} /></>}{homeControls}<div className="settings-group"><h2>おうち</h2><p>{data.homes[0].name} ・ 製品 {data.products.length}件</p></div><div className="settings-group"><h2>データ管理</h2><p><Archive size={16} /> {cloud ? "記録はアカウント専用のクラウドに保存されます。別の端末はログイン・再読み込みすると最新の記録を確認できます。" : "記録はこの端末のブラウザ内に保存されます。機種変更や別のブラウザには自動で引き継がれません。ブラウザのデータ削除・プライベートブラウズの終了で失われるため、定期的にバックアップを保存してください。別のタブで記録が更新されると最新の内容を表示します。編集中のフォームは閉じるため、改めて内容を確認してください。"}</p></div><InstallControls /><PushControls cloud={cloud} /><CalendarControls data={data} />{cloud && data.homes[0].role === "owner" && <CloudImportControls busy={busy} onImport={onImport} />}<BackupControls data={backupData} cloud={cloud} busy={busy} onRestore={onRestore} /><CloudAccount disabled={busy} />{!cloud && <><button className="reset-button" onClick={onClear}>空の状態から始める</button><button className="reset-button" onClick={onReset}>デモデータを復元</button></>}<p><Link href="/about">おうちメンテについて・使い方</Link></p><p className="version">おうちメンテ v0.1.0 ・ MVP</p></div>;
+function SettingsPage({ showPolicies, account, homeControls, backupData, data, onReset, onClear, cloud, busy, onRestore, onImport }: { showPolicies: boolean; account: string | null; homeControls: ReactNode; backupData: AppData; onImport: (data: AppData) => void; onRestore: (data: AppData) => void; cloud: boolean; busy: boolean; data: AppData; onReset: () => void; onClear: () => void }) {
+  return <div className="page narrow"><PageHeading title="設定" subtitle="おうちメンテの使い方を整えます。" /><ThemeControls /><BillingControls />{cloud && account && <><NotificationChannelControls key={"notification-channel:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReminderSettingsControls key={"notifications:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReportControls key={account + ":" + data.homes[0].id} account={account} home={data.homes[0].id} disabled={busy} /></>}{homeControls}<div className="settings-group"><h2>おうち</h2><p>{data.homes[0].name} ・ 製品 {data.products.length}件</p></div><div className="settings-group"><h2>データ管理</h2><p><Archive size={16} /> {cloud ? "記録はアカウント専用のクラウドに保存されます。別の端末はログイン・再読み込みすると最新の記録を確認できます。" : "記録はこの端末のブラウザ内に保存されます。機種変更や別のブラウザには自動で引き継がれません。ブラウザのデータ削除・プライベートブラウズの終了で失われるため、定期的にバックアップを保存してください。別のタブで記録が更新されると最新の内容を表示します。編集中のフォームは閉じるため、改めて内容を確認してください。"}</p></div><InstallControls /><PushControls cloud={cloud} /><CalendarControls data={data} />{cloud && data.homes[0].role === "owner" && <CloudImportControls busy={busy} onImport={onImport} />}<BackupControls data={backupData} cloud={cloud} busy={busy} onRestore={onRestore} /><CloudAccount disabled={busy} showPolicies={showPolicies} />{!cloud && <><button className="reset-button" onClick={onClear}>空の状態から始める</button><button className="reset-button" onClick={onReset}>デモデータを復元</button></>}<p><Link href="/about">おうちメンテについて・使い方</Link></p><p className="version">おうちメンテ v0.1.0 ・ MVP</p></div>;
 }
 function PageHeading({ title, subtitle }: { title: string; subtitle: string }) { return <div className="page-heading"><h1>{title}</h1><p>{subtitle}</p></div>; }
 
@@ -370,6 +449,12 @@ function ModalShell({ title, description, onClose, children }: { title: string; 
   return <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><section ref={dialog} className="modal" role="dialog" aria-modal="true" aria-label={title}><div className="modal-header"><div><h2>{title}</h2>{description && <p>{description}</p>}</div><button aria-label="閉じる" onClick={onClose}><X size={20} /></button></div>{children}</section></div>;
 }
 type TaskChoice = { name: string; kind: MaintenanceKind; intervalDays: number; sourceKind?: SourceKind; sourceUrl?: string; frequency?: string; conditions?: string };
+function ManualLink({ product }: { product: ProductCandidate }) {
+  const terms = manualTermsUrl(product.modelNumber, product.manualUrl);
+  const label = product.manualLinkLabel ?? (product.lookupNote ? "品番別の説明書を探す" : "取扱説明書");
+  return <a href={terms ?? product.manualUrl} target="_blank" rel="noreferrer">{terms ? "取扱説明書と利用条件" : label}</a>;
+}
+
 function ProductModal({ onClose, onSave, homeId, initial }: { initial?: Product; homeId: string; onClose: () => void; onSave: (p: Product, selected: TaskChoice[]) => void }) {
   const [form, setForm] = useState({ categoryId: initial?.categoryId ?? "aircon", maker: initial?.maker ?? "", name: initial?.name ?? "", modelNumber: initial?.modelNumber ?? "", purchaseDate: initial?.purchaseDate ?? "", installedDate: initial?.installedDate ?? "", memo: initial?.memo ?? "" });
   const [selected, setSelected] = useState<number[]>([]);
@@ -387,7 +472,7 @@ function ProductModal({ onClose, onSave, homeId, initial }: { initial?: Product;
     <div className="form-grid"><label><span>カテゴリ <em>必須</em></span><select value={form.categoryId} onChange={(e) => { update("categoryId", e.target.value); setSelected([]); setCandidate(null); }}>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label><span>メーカー</span><input value={form.maker} onChange={(e) => update("maker", e.target.value)} placeholder="例：Panasonic" /></label><label className="wide"><span>製品名 <em>必須</em></span><input required value={form.name} onChange={(e) => update("name", e.target.value)} placeholder="例：リビングのエアコン" /></label><label className="wide"><span>品番</span><input value={form.modelNumber} onChange={(e) => { update("modelNumber", e.target.value); setCandidate(null); setSelected([]); }} placeholder="例：ABC-1234" /></label><label><span>購入日</span><input type="date" name="purchaseDate" defaultValue={form.purchaseDate} /></label><label><span>設置日</span><input type="date" name="installedDate" defaultValue={form.installedDate} /></label><label className="wide"><span>メモ</span><textarea value={form.memo} onChange={(e) => update("memo", e.target.value)} placeholder="設置場所や保証についてのメモ" /></label></div>
     {!initial && !candidate && <p role="status" className="field-hint">この製品の公式周期は未確認です。候補は一般的な目安です。説明書で確認するか、登録後に「項目を追加」から手入力してください。品番は空欄でも登録できます。</p>}
     {!initial && choices.length > 0 && <fieldset className="suggestions"><legend>お手入れ候補（任意）</legend><p>{candidate ? "品番が一致する公式情報を確認して選んでください。予定の周期は必要に応じて見直してください。" : "一般的な目安です。製品の取扱説明書を確認して選んでください。"}</p>{choices.map((item, index) => <label key={item.name}><input type="checkbox" checked={selected.includes(index)} onChange={(e) => setSelected((current) => e.target.checked ? [...current, index] : current.filter((i) => i !== index))} /><span>{item.name} ・ {item.frequency ?? `約${intervalLabel(item.intervalDays)}`}{item.conditions && <small className="field-hint">{item.conditions}</small>}</span></label>)}</fieldset>}
-    {candidate && <p className="field-hint"><a href={candidate.manualUrl} target="_blank" rel="noreferrer">{candidate.manualLinkLabel ?? "取扱説明書"}</a> ・ <a href={candidate.suggestions[0]?.sourceUrl ?? candidate.productUrl} target="_blank" rel="noreferrer">メーカー公式の根拠</a>（確認日：{candidate.verifiedAt}）</p>}<div className="modal-actions"><button type="button" className="cancel-button" onClick={onClose}>キャンセル</button><button className="primary-button" disabled={!valid}>{initial ? "変更を保存" : "製品を追加"}</button></div></form></ModalShell>;
+    {candidate && <p className="field-hint"><ManualLink product={candidate} /> ・ <a href={candidate.suggestions[0]?.sourceUrl ?? candidate.productUrl} target="_blank" rel="noreferrer">メーカー公式の根拠</a>（確認日：{candidate.verifiedAt}）</p>}<div className="modal-actions"><button type="button" className="cancel-button" onClick={onClose}>キャンセル</button><button className="primary-button" disabled={!valid}>{initial ? "変更を保存" : "製品を追加"}</button></div></form></ModalShell>;
 }
 function TaskModal({ productId, onClose, onSave, initial }: { initial?: MaintenanceTask; productId: string; onClose: () => void; onSave: (t: MaintenanceTask) => void }) {
   const [name, setName] = useState(initial?.name ?? ""); const [kind, setKind] = useState<MaintenanceKind>(initial?.kind ?? "掃除"); const [interval, setInterval] = useState(initial?.intervalDays ?? 30); const [source, setSource] = useState<SourceKind>(initial?.sourceKind ?? "ユーザー設定");
@@ -401,7 +486,7 @@ function LookupModal({ onClose, onSelect }: { onClose: () => void; onSelect: (ca
   const [results, setResults] = useState<ProductCandidate[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  return <ModalShell title="品番から調べる" description="本体に書かれた品番を入力してください。確認済みのメーカー公式情報から候補を探します。未対応の製品は手入力できます。" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if(searching)return; setSearching(true);setSearchError("");setResults(null);try{if(!validLookupModel(model)){setSearchError("品番を確認してください。末尾の色記号も入力できます（例：ADW-L40B(W)）。");return;}const known=lookupModel(model);if(known.length){setResults(known);return;}const response=await lookupRequest(model);const body=await response.json();if(!response.ok)throw new Error();setResults(body.candidates);}catch{setSearchError("公式情報を取得できませんでした。通信状態を確認し、もう一度お試しください。");}finally{setSearching(false);} }} className="form-grid"><label className="wide"><span>品番</span><input required disabled={searching} value={model} onChange={(e) => { setModel(e.target.value); setResults(null); }} placeholder="例：KI-RX75" /></label><button className="primary-button" disabled={searching}>{searching ? "公式情報を確認中…" : "候補を探す"}</button></form><details style={{ marginBlock: "1rem" }}><summary style={{ cursor: "pointer", minHeight: 44, paddingBlock: ".75rem" }}>確認済みの品番一覧（色違いを含む{supportedModels.length}件）</summary><p style={{ overflowWrap: "anywhere", lineHeight: 1.8 }}>{supportedModels.join("、")}</p></details>{searchError && <p role="alert">{searchError}</p>}{results?.length === 0 && <div><p role="status">確認済みの候補がありません。メーカーの公式サイトで品番と説明書を確認してください。{officialSearchLinks(model).length>0&&"下のリンクを開くと、Googleに品番を送ってメーカーの公式サイトを検索します。"}検索結果からの自動登録には未対応です。</p>{officialSearchLinks(model).map(link => <p key={link.maker}><a href={link.url} target="_blank" rel="noreferrer">{link.maker}の公式情報をGoogleで検索</a></p>)}</div>}{results?.map((value) => <div className="settings-group" key={value.modelNumber}><h3>{value.maker} {value.modelNumber}</h3><p>{value.name}</p>{value.lookupNote && <p>{value.lookupNote}</p>}<a href={value.productUrl} target="_blank" rel="noreferrer">{value.productLinkLabel ?? (value.lookupNote ? "公式説明書一覧" : "公式製品ページ")}</a> ・ <a href={value.manualUrl} target="_blank" rel="noreferrer">{value.manualLinkLabel ?? (value.lookupNote ? "品番別の説明書を探す" : "取扱説明書")}</a><p>本体の品番と一致することを確認してください。</p><button className="primary-button" onClick={() => onSelect(value)}>この製品を選ぶ</button></div>)}<ManualLookupControls key={`${model}:${results?.[0]?.discoveredManualUrl ?? ""}`} model={model} initialUrl={results?.[0]?.discoveredManualUrl} onSelect={onSelect} /><button className="text-button" onClick={onClose}>手入力に戻る</button></ModalShell>;
+  return <ModalShell title="品番から調べる" description="本体に書かれた品番を入力してください。確認済みのメーカー公式情報から候補を探します。未対応の製品は手入力できます。" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if(searching)return; setSearching(true);setSearchError("");setResults(null);try{if(!validLookupModel(model)){setSearchError("品番を確認してください。末尾の色記号も入力できます（例：ADW-L40B(W)）。");return;}const known=lookupModel(model);if(known.length){setResults(known);return;}const response=await lookupRequest(model);const body=await response.json();if(!response.ok)throw new Error();setResults(body.candidates);}catch{setSearchError("公式情報を取得できませんでした。通信状態を確認し、もう一度お試しください。");}finally{setSearching(false);} }} className="form-grid"><label className="wide"><span>品番</span><input required disabled={searching} value={model} onChange={(e) => { setModel(e.target.value); setResults(null); }} placeholder="例：KI-RX75" /></label><button className="primary-button" disabled={searching}>{searching ? "公式情報を確認中…" : "候補を探す"}</button></form><details style={{ marginBlock: "1rem" }}><summary style={{ cursor: "pointer", minHeight: 44, paddingBlock: ".75rem" }}>確認済みの品番一覧（色違いを含む{supportedModels.length}件）</summary><p style={{ overflowWrap: "anywhere", lineHeight: 1.8 }}>{supportedModels.join("、")}</p></details>{searchError && <p role="alert">{searchError}</p>}{results?.length === 0 && <div><p role="status">確認済みの候補がありません。メーカーの公式サイトで品番と説明書を確認してください。{officialSearchLinks(model).length>0&&"下のリンクを開くと、Googleに品番を送ってメーカーの公式サイトを検索します。"}検索結果からの自動登録には未対応です。</p>{officialSearchLinks(model).map(link => <p key={link.maker}><a href={link.url} target="_blank" rel="noreferrer">{link.maker}の公式情報をGoogleで検索</a></p>)}</div>}{results?.map((value) => <div className="settings-group" key={value.modelNumber}><h3>{value.maker} {value.modelNumber}</h3><p>{value.name}</p>{value.lookupNote && <p>{value.lookupNote}</p>}<a href={value.productUrl} target="_blank" rel="noreferrer">{value.productLinkLabel ?? (value.lookupNote ? "公式説明書一覧" : "公式製品ページ")}</a> ・ <ManualLink product={value} /><p>本体の品番と一致することを確認してください。</p><button className="primary-button" onClick={() => onSelect(value)}>この製品を選ぶ</button></div>)}<ManualLookupControls key={`${model}:${results?.[0]?.discoveredManualUrl ?? ""}`} model={model} initialUrl={results?.[0]?.discoveredManualUrl} onSelect={onSelect} /><button className="text-button" onClick={onClose}>手入力に戻る</button></ModalShell>;
 }
 function EmptyState({ icon, title, text, action, onAction }: { icon: React.ReactNode; title: string; text: string; action: string; onAction: () => void }) { return <div className="empty-state"><span>{icon}</span><h3>{title}</h3><p>{text}</p><button className="primary-button" onClick={onAction}>{action}</button></div>; }
 

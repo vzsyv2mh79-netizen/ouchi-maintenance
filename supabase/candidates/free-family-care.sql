@@ -14,6 +14,26 @@ create index care_actions_task on maintenance_private.care_actions(task_id) wher
 alter table maintenance_private.care_actions enable row level security;
 revoke all on maintenance_private.care_actions from public, anon, authenticated, service_role;
 
+-- The erasure worker has no direct read/write access to this private table.
+-- A partial restore can reintroduce an attribution after the normal cascade.
+-- Stop the checkpoint atomically. Never guess which registration owns an
+-- unscoped, stale actor ID or silently delete the family's history.
+create function maintenance_private.guard_care_erasure() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+ -- Keep retries, deferral and failure reporting available even if a
+ -- restored job already had records_erased set before the inconsistency.
+ if tg_op='UPDATE' and old.records_erased and new.state<>'complete' then return new;end if;
+ if (new.records_erased or new.state='complete') and exists(
+  select 1 from maintenance_private.care_actions a where a.actor=new.user_id
+ ) then raise exception 'Care attribution remains';end if;
+ return new;
+end;$$;
+revoke all on function maintenance_private.guard_care_erasure() from public,anon,authenticated,service_role;
+create trigger care_erasure_check before insert or update of records_erased,state
+ on maintenance_private.account_deletion_requests
+ for each row execute function maintenance_private.guard_care_erasure();
+
 -- The caller can never supply a display name, actor, old dates or timestamp.
 -- Only a new row from the live completion operation gets a receipt.
 create function maintenance_private.record_care(target uuid) returns void
@@ -41,10 +61,75 @@ end;$$;
 create or replace function public.complete_maintenance(task_id uuid) returns void
 language plpgsql security invoker set search_path='' as $$
 begin
- perform 1 from public.maintenance_tasks where id=task_id for update;
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
+ -- The authorized helper locks and rechecks the row. An invoker-side
+ -- FOR UPDATE would require retaining direct PATCH permission.
+ perform 1 from public.maintenance_tasks where id=task_id;
  if not found then raise exception 'Task unavailable';end if;
  perform maintenance_private.record_care(task_id);
 end;$$;
+
+-- Full snapshot comparison catches changes to names and notes as well as
+-- dates. The caller cannot move a task or edit the completion itself.
+create function maintenance_private.edit_care_task(original jsonb, proposed jsonb) returns uuid
+language plpgsql security definer set search_path='' as $$
+declare
+ t public.maintenance_tasks;
+ baseline public.maintenance_tasks;
+ edited public.maintenance_tasks;
+ hid uuid;
+begin
+ if auth.uid() is null or not maintenance_private.maintenance_account_is_open()
+   or jsonb_typeof(original) is distinct from 'object'
+   or jsonb_typeof(proposed) is distinct from 'object'
+ then raise exception 'Task unavailable';end if;
+ baseline:=jsonb_populate_record(null::public.maintenance_tasks,original);
+ edited:=jsonb_populate_record(null::public.maintenance_tasks,proposed);
+ select x.* into t from public.maintenance_tasks x
+ where x.id=baseline.id and exists(
+  select 1 from public.products p where p.id=x."productId" and maintenance_private.access_home(p."homeId")
+ ) for update;
+ if not found then raise exception 'Task unavailable';end if;
+ select "homeId" into hid from public.products where id=t."productId" for share;
+ if hid is null or not maintenance_private.access_home(hid) then raise exception 'Task unavailable';end if;
+ perform 1 from public.homes where id=hid for share;
+ if not maintenance_private.owns_home(hid) then
+  perform 1 from public.home_members where "homeId"=hid and user_id=auth.uid() for share;
+  if not found then raise exception 'Task unavailable';end if;
+ end if;
+ if t is distinct from baseline or t.id is distinct from edited.id
+    or t."productId" is distinct from edited."productId"
+    or t."lastCompletedAt" is distinct from edited."lastCompletedAt"
+ then raise exception 'Task changed';end if;
+ update public.maintenance_tasks set name=edited.name,kind=edited.kind,
+   "intervalDays"=edited."intervalDays","nextDueAt"=edited."nextDueAt",
+   "sourceKind"=edited."sourceKind","sourceUrl"=edited."sourceUrl",
+   "sourceNote"=edited."sourceNote","sourceFrequency"=edited."sourceFrequency"
+ where id=t.id;
+ if not found then raise exception 'Task unavailable';end if;
+ return t.id;
+end;$$;
+
+create function public.edit_maintenance_task(original jsonb, proposed jsonb) returns uuid
+language plpgsql security invoker set search_path='' as $$
+begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
+ if not exists(select 1 from public.maintenance_tasks where id=(original->>'id')::uuid)
+ then raise exception 'Task unavailable';end if;
+ return maintenance_private.edit_care_task(original,proposed);
+end;$$;
+revoke all on function public.edit_maintenance_task(jsonb,jsonb),
+ maintenance_private.edit_care_task(jsonb,jsonb) from public,anon,service_role;
+grant execute on function public.edit_maintenance_task(jsonb,jsonb),
+ maintenance_private.edit_care_task(jsonb,jsonb) to authenticated;
 
 -- Invalidate even when another editor changes a value and then changes it back.
 create function maintenance_private.invalidate_care_action() returns trigger
@@ -94,6 +179,11 @@ end;$$;
 create function public.undo_maintenance_completion(history_id uuid) returns void
 language plpgsql security invoker set search_path='' as $$
 begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
  if not exists(select 1 from public.maintenance_history where id=history_id) then raise exception 'Undo unavailable';end if;
  perform maintenance_private.reverse_care(history_id);
 end;$$;
@@ -127,6 +217,11 @@ create policy guard_live_history_change on public.maintenance_history as restric
  with check (id not in (select entry from maintenance_private.care_activity()));
 create or replace function public.load_household() returns jsonb language plpgsql security invoker set search_path = '' as $$
 begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
   if auth.uid() is null then raise exception 'Authentication required'; end if;
   -- Serializes first-load retries; owned home creation no longer relies on a unique owner.
   perform pg_advisory_xact_lock(hashtext(auth.uid()::text));

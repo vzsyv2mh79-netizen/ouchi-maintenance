@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+DEFAULT_LISTING = Path(__file__).resolve().parents[2] / "docs/APP_STORE_METADATA_JA_DRAFT.json"
 PUBLIC_PAGES = {name: "https://ouchi-maintenance.vercel.app/" + name
                 for name in ("terms", "privacy", "support")}
 LISTING_PAGES = {"supportURL": "support", "privacyPolicyURL": "privacy"}
@@ -40,6 +41,15 @@ def check_fields(draft):
                 errors.append("keywords: exceeds 100 UTF-8 bytes")
             if text and any(len(term.strip()) <= 2 for term in text.split(",")):
                 errors.append("keywords: each comma-separated term must exceed two characters")
+    if "reviewNotes" in draft:
+        notes = draft["reviewNotes"]
+        if not isinstance(notes, str) or not notes.strip():
+            errors.append("reviewNotes: expected nonempty text")
+        else:
+            size = len(notes.encode("utf-8"))
+            measurements["reviewNotes"] = {"characters": len(notes), "utf8Bytes": size}
+            if size > 4000:
+                errors.append("reviewNotes: exceeds 4000 UTF-8 bytes")
     return errors, measurements
 
 
@@ -100,7 +110,7 @@ def check_owner_fields(draft):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--listing", type=Path, default=Path(__file__).resolve().parents[1] / "Docs/ReleasePreparation/listing-ja-draft.json")
+    parser.add_argument("--listing", type=Path, default=DEFAULT_LISTING)
     parser.add_argument("--require-owner-fields", action="store_true")
     args = parser.parse_args()
     draft = json.loads(args.listing.read_text(encoding="utf-8"))

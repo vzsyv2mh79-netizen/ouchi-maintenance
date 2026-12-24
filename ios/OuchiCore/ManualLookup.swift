@@ -6,6 +6,17 @@ public struct ManualInspection: Decodable, Sendable {
     public let pageCount: Int
     public let manualUrl: String
     public let suggestions: [MaintenanceSuggestion]
+
+    public func applies(toMaker input: String, category: String) -> Bool {
+        guard category == "air-purifier" else { return false }
+        let normalized = input.precomposedStringWithCompatibilityMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch maker {
+        case "SHARP": return ["SHARP", "シャープ"].contains(normalized)
+        case "Panasonic": return ["PANASONIC", "パナソニック"].contains(normalized)
+        default: return false
+        }
+    }
 }
 
 /// Explicit consent and review remain necessary; extracted text is not AI evidence.
@@ -18,12 +29,31 @@ public struct ManualLookup: Sendable {
     public static func supportedURL(_ input: String) -> URL? {
         guard let url = ProductLookup.officialURL(input), url.port == nil,
               url.query == nil, let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        let path = url.path.removingPercentEncoding ?? url.path
-        let sharp = url.host == "jp.sharp" && path.range(of: #"^/(?:restricted/support/manual/air_purifier|support/air_purifier/doc)/[a-zA-Z0-9_-]+\.pdf$"#, options: .regularExpression) != nil
+        guard let path = components.percentEncodedPath.removingPercentEncoding else { return nil }
+        let sharp = url.host == "jp.sharp" && components.percentEncodedPath == path && path.range(of: #"^/(?:restricted/support/manual/air_purifier|support/air_purifier/doc)/[a-zA-Z0-9_-]+\.pdf$"#, options: .regularExpression) != nil
         let panasonic = url.host == "panasonic.jp" && path.range(of: #"^/content/dam/panasonic/jp/ja/pim-assets/support/manual/(?:[0-9]+/)+[\p{L}\p{N}_ .()-]{1,180}\.pdf$"#, options: .regularExpression) != nil
         guard sharp || panasonic else { return nil }
         var cleaned = components; cleaned.fragment = nil
         return cleaned.url
+    }
+
+    /// Open the manufacturer's terms for this model, not the raw document.
+    /// Presence of a link does not establish permission for the operator.
+    public static func termsURL(model input: String, manualURL: String) -> URL? {
+        let model = ProductLookup.normalize(input)
+        guard model.range(of: #"^[A-Z0-9][A-Z0-9-]{1,79}$"#, options: .regularExpression) != nil,
+              let document = supportedURL(manualURL) else { return nil }
+        switch document.host {
+        case "jp.sharp":
+            return URL(string: "https://cs.sharp.co.jp/select/download?productId=\(model)")
+        case "panasonic.jp":
+            guard model.range(of: #"^F-[PV][A-Z0-9]{2,7}$"#, options: .regularExpression) != nil else {
+                return URL(string: "https://panasonic.jp/support/manual.html")
+            }
+            return URL(string: "https://panasonic.jp/airrich/products/\(model)/support.html")
+        default:
+            return nil
+        }
     }
 
     public func inspect(model input: String, url inputURL: String, consentConfirmed: Bool) async throws -> ManualInspection {

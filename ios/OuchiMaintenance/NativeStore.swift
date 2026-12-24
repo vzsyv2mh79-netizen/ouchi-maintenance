@@ -54,10 +54,36 @@ struct FormalChannelSelection {
 }
 
 @MainActor final class NativeStore: ObservableObject {
+    @Published private(set) var householdAccessRevision = UUID()
     @Published private(set) var household: Household? { didSet {
         report = nil; reportGeneration += 1
-        if !showingOfflineSnapshot, let household, let snapshotAccount {
-            try? snapshotStorage?.write(OfflineSnapshot(account: snapshotAccount, household: household))
+        guard let household else {
+            if oldValue != nil { householdAccessRevision = UUID() }
+            return
+        }
+        let changedAccess = oldValue.map { household.lostHomeAccess(comparedTo: $0) } ?? false
+        if changedAccess {
+            // An otherwise successful response can still revoke a single home.
+            // Close any editor, member list, invite or export from the old scope.
+            householdAccessRevision = UUID()
+            clearFamily()
+            if !clearShareableFiles() {
+                message = "共有状態が変わりました。端末の一時ファイルを整理できないため、ログアウトして再度確認してください。"
+            }
+        }
+        if !household.homes.contains(where: { $0.id == homeID }) {
+            homeID = household.homes.first?.id ?? ""
+        }
+        if !showingOfflineSnapshot, let snapshotAccount {
+            do {
+                try snapshotStorage?.write(OfflineSnapshot(account: snapshotAccount, household: household))
+            } catch {
+                // A failed overwrite must not restore a revoked home at next launch.
+                if changedAccess {
+                    do { try snapshotStorage?.write(nil) }
+                    catch { message = "端末の保存済み記録を整理できません。ログアウトして再度確認してください。" }
+                }
+            }
         }
     } }
     @Published private(set) var showingOfflineSnapshot = false
@@ -1313,26 +1339,25 @@ struct FormalChannelSelection {
             message = (message.map { $0 + "\n" } ?? "") + "端末内の保存記録や一時ファイルを一部削除できませんでした。アプリを開き直して、再度ログアウトしてください。"
         }
     }
-    private func clearTemporaryExports() -> Bool {
+    // Retain failed cleanup paths privately, never as available share links.
+    private var pendingExportCleanup = Set<URL>()
+    private func clearShareableFiles() -> Bool {
         attachmentExportGeneration += 1
-        // Keep failed paths so a later logout can retry their removal.
-        func remove(_ url: URL?) -> Bool {
-            guard let url else { return true }
-            do {
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-                return true
-            } catch { return false }
+        pendingExportCleanup.formUnion([exportURL, calendarURL, attachmentExportURL].compactMap { $0 })
+        exportURL = nil; calendarURL = nil; attachmentExportURL = nil
+        for url in Array(pendingExportCleanup) {
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+            catch { continue }
+            pendingExportCleanup.remove(url)
         }
+        return pendingExportCleanup.isEmpty
+    }
+    private func clearTemporaryExports() -> Bool {
         var pendingRemoved = true
         do { try pendingAttachmentStorage?.write(nil) } catch { pendingRemoved = false }
         do { try pendingRemovalStorage?.write(nil) } catch { pendingRemoved = false }
-        let backupRemoved = remove(exportURL)
-        let calendarRemoved = remove(calendarURL)
-        let attachmentRemoved = remove(attachmentExportURL)
-        if backupRemoved { exportURL = nil }
-        if calendarRemoved { calendarURL = nil }
-        if attachmentRemoved { attachmentExportURL = nil }
-        return pendingRemoved && backupRemoved && calendarRemoved && attachmentRemoved
+        return clearShareableFiles() && pendingRemoved
     }
     func prepareExport() {
         guard !busy, let household, let account = snapshotAccount else { return }
@@ -1403,6 +1428,7 @@ struct FormalChannelSelection {
     }
     func releasePurchaseSalesAvailable(subscription: Bool) -> Bool {
         guard releaseNewPurchaseConfigured(subscription: subscription), signedIn,
+              subscription || !releasePurchases.tipCheckoutBlocked,
               let environment = currentPurchaseEnvironment, let rights = releaseEntitlement,
               rights.environment == environment.rawValue,
               rights.purchaseAccountToken == releasePurchaseEpoch,
@@ -1454,6 +1480,7 @@ struct FormalChannelSelection {
             ? ["ouchi.premium.monthly", "ouchi.premium.annual"].contains(product.id)
             : product.type == .consumable && ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"].contains(product.id)
         guard valid, !busy, signedIn, releaseNewPurchaseConfigured(subscription: subscription),
+              subscription || !releasePurchases.tipCheckoutBlocked,
               let environment = currentPurchaseEnvironment, let session,
               let epoch = releasePurchaseEpoch, let account = releaseBillingAccount,
               releaseEntitlement != nil, releasePurchases.persist != nil else { return }
@@ -1511,6 +1538,10 @@ struct FormalChannelSelection {
             if environment == .sandbox, outcome != .cancelled {
                 message = "購入のテスト環境です。実際の請求はありません。\n" + (message ?? "")
             }
+        } catch PurchaseManager.PurchaseError.tipCheckRequired {
+            if expected == generation, revision == accountBindingRevision {
+                message = "前のチップを確認中です。新しい購入は開始していません。未完了の取引を再確認してください。"
+            }
         } catch PurchaseManager.PurchaseError.subscriptionAlreadyActive {
             if expected == generation, revision == accountBindingRevision { message = "Appleで有効な契約が見つかりました。新しく購入せず、購入の復元から確認してください。" }
         } catch PurchaseManager.PurchaseError.subscriptionBoundElsewhere {
@@ -1549,7 +1580,8 @@ struct FormalChannelSelection {
         let review = Bundle.main.infoDictionary?["OUCHI_SANDBOX_REVIEW_SERVER"] as? Bool == true
         let raw = Bundle.main.infoDictionary?["OUCHI_RELEASE_PURCHASE_ENVIRONMENT"] as? String
         let environment = raw.flatMap(BillingEnvironment.init(rawValue:)) ?? .production
-        return AccountEnrollmentAPI(server: review ? .sandboxReview : .production, environment: environment)
+        return AccountEnrollmentAPI(server: review ? .sandboxReview : .production, environment: environment,
+                                    isolatedDevelopment: isolatedDevelopmentEnabled)
     }
     private func configuredBillingAPI(environment: BillingEnvironment = .sandbox,
                                       isolatedDevelopment: Bool = false) -> BillingAPI {
@@ -1591,15 +1623,15 @@ struct FormalChannelSelection {
             if self.purchaseReadID == id { self.tipRecovery = nil }
         }
     }
-    func loadReleasePurchaseState(notifyFailure: Bool = true) async {
+    func loadReleasePurchaseState(notifyFailure: Bool = true, reconcileRefunds: Bool = false) async {
         guard !busy, signedIn, releasePurchaseRecoveryConfigured else { return }
         busy = true
         let expected = generation
         clearReleaseBilling()
         defer { if expected == generation { busy = false } }
-        await readReleasePurchases(id: purchaseReadID, notifyFailure: notifyFailure)
+        await readReleasePurchases(id: purchaseReadID, notifyFailure: notifyFailure, reconcileRefunds: reconcileRefunds)
     }
-    private func readReleasePurchases(id: UUID, notifyFailure: Bool) async {
+    private func readReleasePurchases(id: UUID, notifyFailure: Bool, reconcileRefunds: Bool = false) async {
         guard let configured = releasePurchaseEnvironment, let session else { return }
         let expected = generation, revision = accountBindingRevision
         do {
@@ -1639,7 +1671,7 @@ struct FormalChannelSelection {
                 self.releaseEntitlement = refreshed
             }
             releasePurchases.startObserving(account: epoch)
-            try await releasePurchases.observeUnfinished(account: epoch)
+            try await releasePurchases.observeUnfinished(account: epoch, reconcileRefunds: reconcileRefunds)
         } catch {
             if !Task.isCancelled, id == purchaseReadID, expected == generation, revision == accountBindingRevision {
                 releaseEntitlement = nil; releasePurchases.markRetryNeeded()
@@ -2439,6 +2471,26 @@ struct FormalChannelSelection {
             calendarURL = url
         } catch { message = "予定を書き出せませんでした。記録と日付を確認してください。" }
     }
+    // The shared Auth session is still needed for enrollment and closure
+    // progress. Revoke only this app's cached household and derived views.
+    private func discardDeniedHousehold(expected: Int) async {
+        guard expected == generation else { return }
+        accountEmail = nil
+        var cleanupFailed = false
+        do { try snapshotStorage?.write(nil) } catch { cleanupFailed = true }
+        snapshotAccount = nil; household = nil; showingOfflineSnapshot = false; homeID = ""
+        if !clearTemporaryExports() { cleanupFailed = true }
+        clearFamily(); billingAccount = nil; purchaseAccount = nil; sandboxEntitlement = nil; billingRecoveryStatus = nil
+        purchases.stopObserving(); purchases.persist = nil
+        remindersEnabled = false
+        if !(await reminders.reset(clearPreference: true)) { cleanupFailed = true }
+        guard expected == generation else { return }
+        message = explicitEnrollmentConfigured
+            ? "このログインでは記録を表示できません。設定で「クラウド登録」または退会の状況を確認してください。"
+            : "このアカウントで記録を利用できません。ログイン状態を確認してください。"
+        if cleanupFailed { message = (message ?? "") + "端末の記録や通知を整理できませんでした。再度ログアウトしてください。" }
+    }
+
     func reload() async {
         guard !busy, let api, let session else { return }
         busy = true; message = nil
@@ -2459,24 +2511,17 @@ struct FormalChannelSelection {
             let notificationState = (try? await reconcileReminders(data: value, credentials: credentials)) ?? false
             guard expected == generation else { return }
             remindersEnabled = notificationState
-            if !value.homes.contains(where: { $0.id == homeID }) { homeID = value.homes.first?.id ?? "" }
         } catch {
             if expected == generation {
-                let accessDenied = error as? CloudError == .authenticationRequired || error as? CloudError == .rejected(401) || error as? CloudError == .rejected(403)
-                var localCleanupFailed = false
+                let accessDenied = error as? HouseholdAPI.RecordAccessError == .closedOrUnregistered
+                    || error as? CloudError == .authenticationRequired
+                    || error as? CloudError == .rejected(401) || error as? CloudError == .rejected(403)
                 if accessDenied {
-                    accountEmail = nil
-                    do { try snapshotStorage?.write(nil) } catch { localCleanupFailed = true }
-                    snapshotAccount = nil; household = nil; showingOfflineSnapshot = false; homeID = ""
-                    if !clearTemporaryExports() { localCleanupFailed = true }
-                    clearFamily(); billingAccount = nil; purchaseAccount = nil; sandboxEntitlement = nil; billingRecoveryStatus = nil
-                    purchases.stopObserving(); purchases.persist = nil
-                    remindersEnabled = false
-                    await reminders.reset(clearPreference: true)
-                    guard expected == generation else { return }
-                } else if household != nil { showingOfflineSnapshot = true }
-                message = accessDenied ? "このアカウントで記録を利用できません。ログイン状態を確認してください。" : showingOfflineSnapshot ? "保存済みの記録を表示しています。最新の共有内容を確認するには通信を回復して再読み込みしてください。" : "記録を取得できませんでした。通信とログイン状態を確認してください。"
-                if localCleanupFailed { message = (message ?? "") + "端末内の保存記録を削除できませんでした。再度ログアウトしてください。" }
+                    await discardDeniedHousehold(expected: expected)
+                } else {
+                    if household != nil { showingOfflineSnapshot = true }
+                    message = showingOfflineSnapshot ? "保存済みの記録を表示しています。最新の共有内容を確認するには通信を回復して再読み込みしてください。" : "記録を取得できませんでした。通信とログイン状態を確認してください。"
+                }
             }
         }
         if expected == generation {
@@ -2503,6 +2548,8 @@ struct FormalChannelSelection {
             let notificationState = (try? await reconcileReminders(data: fresh, credentials: credentials)) ?? false
             guard expected == generation else { return }
             remindersEnabled = notificationState
+        } catch HouseholdAPI.RecordAccessError.closedOrUnregistered {
+            await discardDeniedHousehold(expected: expected)
         } catch {
             if expected == generation { message = "保存結果を確認できません。再読み込みして履歴を確認してください。" }
         }
@@ -2549,6 +2596,16 @@ struct FormalChannelSelection {
             remindersEnabled = notificationState
             busy = false
             return true
+        } catch HouseholdAPI.RecordAccessError.closedOrUnregistered {
+            await discardDeniedHousehold(expected: expected)
+            if expected == generation { busy = false }
+            return false
+        } catch HouseholdAPI.TaskEditError.changed {
+            if expected == generation {
+                message = "編集中にお手入れの内容が変わったため保存しませんでした。編集を閉じて、再読み込みしてからやり直してください。"
+                busy = false
+            }
+            return false
         } catch HouseholdAPI.HomeDeletionError.familyStillParticipating {
             if expected == generation {
                 message = "家族が参加中のため、この住まいは削除できません。記録は残っています。"
@@ -2585,10 +2642,6 @@ struct FormalChannelSelection {
         guard let data = household, data.homes.count > 1,
               data.homes.first(where: { $0.id == id })?.role == "owner" else { return false }
         let success = await save(failureHint: "削除できない場合は、各製品の写真・保証書で保存済み・家族共有・削除確認待ちのファイルを先に確認してください。") { api, token in try await api.deleteRecord(.home, id: id, token: token) }
-        if success, household?.homes.contains(where: { $0.id == homeID }) != true {
-            clearFamily()
-            homeID = household?.homes.first?.id ?? ""
-        }
         return success
     }
     func restoreBackup(_ value: Household) async -> Bool {
@@ -2599,7 +2652,8 @@ struct FormalChannelSelection {
     }
     func clearFamily() { familyGeneration += 1; familyMembers = []; inviteCode = nil; familyHomeID = nil }
     func loadMembers(home: String) async {
-        guard !busy, home == homeID, let api, let session else { return }
+        guard !busy, home == homeID, household?.homes.contains(where: { $0.id == home }) == true,
+              let api, let session else { return }
         clearFamily(); busy = true
         let expectedFamily = familyGeneration
         let expected = generation

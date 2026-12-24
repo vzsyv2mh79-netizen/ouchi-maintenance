@@ -6,7 +6,7 @@ import {webClosureReferences,type WebClosureReference} from '@/lib/web-closure-r
 import {prepareWebClosureRequest,requestWebClosure,refreshWebClosure,cancelWebClosure,prepareWebClosureRetry,retryWebClosure,type WebClosureState} from '@/lib/web-closure-review-client';
 
 type Outcome={state?:WebClosureState|null;reference?:WebClosureReference|null;showForm?:boolean;retry?:boolean;message?:string};
-const statusText=(state:WebClosureState)=>state.kind==='unconfirmed'?'受付結果を確認できません。申請情報を残して、もう一度状況を確認してください。':state.kind==='review'?(state.receipt.state==='cancelled'?'退会申請の取消を確認しました。':'退会申請を受け付けました。必要な内容を確認中です。削除完了ではありません。'):{pending:'退会処理を進めています。',running:'退会処理を進めています。',complete:'サーバー側のおうちメンテの退会処理の完了を確認しました。このブラウザの端末保存とAppleの定期購入は、別に確認してください。',failed:'退会処理が完了していません。申請情報を残して、状況を確認してください。'}[state.progress.state];
+const statusText=(state:WebClosureState)=>state.kind==='unconfirmed'?'受付結果を確認できません。申請情報を残して、もう一度状況を確認してください。':state.kind==='review'?(state.receipt.state==='cancelled'?'退会申請の取消を確認しました。':'退会申請を受け付けました。必要な内容を確認中です。削除完了ではありません。'):{pending:'退会処理を進めています。',running:'退会処理を進めています。',complete:'サーバー側のおうちメンテの退会処理の完了を確認しました。このブラウザの端末保存は別に確認してください。',failed:'退会処理が完了していません。申請情報を残して、状況を確認してください。'}[state.progress.state];
 
 export function AccountClosureControls({account,disabled=false,onBusyChange}:{account:string;disabled?:boolean;onBusyChange:(busy:boolean)=>void}){
   const [references,setReferences]=useState<readonly WebClosureReference[]>([]),[selected,setSelected]=useState<WebClosureReference|null>(null);
@@ -60,7 +60,7 @@ export function AccountClosureControls({account,disabled=false,onBusyChange}:{ac
   return <section className="settings-group closure-controls" aria-label="おうちメンテからの退会" aria-busy={busy}>
     <h3>おうちメンテからの退会</h3>
     <p>このアプリに属する個人情報を削除して退会します。家族の共有記録は残します。投稿者を確認できない古い記録などは、運営が確認する場合があります。</p>
-    <p>Appleの定期購入の解約は、Appleの購入管理から別に行ってください。他のアプリと共通のログインアカウントは削除しません。必要な記録は設定から無料で書き出せます。</p>
+    <p>他のアプリと共通のログインアカウントは削除しません。必要な記録は設定から無料で書き出せます。</p>
     <p>このブラウザには申請の確認情報を保存します。パスワードは保存しません。サイトのデータを消すと、ここから申請を確認できなくなる場合があります。</p>
     {references.length>0&&<label><span id={referenceLabel}>保存した退会申請</span><select aria-labelledby={referenceLabel} value={selectedID} disabled={busy||disabled} onChange={event=>{setSelected(references.find(r=>r.submissionID===event.target.value)??null);setState(null);setCheckedAt('');setForm(false);setRetrying(false);setConsent(false);setPassword('');setMessage('');}}><option value="">申請を選んでください</option>{references.map(r=><option key={r.submissionID} value={r.submissionID}>申請番号：{r.submissionID.slice(0,8).toUpperCase()}</option>)}</select></label>}
     <button type="button" className="secondary-button" disabled={busy||disabled||!selected} onClick={()=>{if(selected)void run(async options=>({state:await refreshWebClosure(options,selected)}));}}>保存した申請の状況を確認</button>
@@ -72,7 +72,7 @@ export function AccountClosureControls({account,disabled=false,onBusyChange}:{ac
     {form&&<form className="form-grid" onSubmit={event=>{event.preventDefault();if(!consent||!password)return;const secret=password,savedRetry=retrying?selected:null;void run(async(options,current)=>{if(savedRetry)return retryWebClosure({...options,password:secret},savedRetry);const result=await requestWebClosure({...options,password:secret,onSaved:reference=>{if(current())setSelected(reference);}});return result;});}}>
       <p>処理が始まると取り消せません。申請の受付と削除の完了は別で、状況は上の欄から確認できます。</p>{retrying&&<p>保存済みの同じ申請番号で再送します。新しい申請番号は作りません。</p>}
       <label><span>退会申請の本人確認パスワード</span><input type="password" required maxLength={1024} autoComplete="current-password" value={password} disabled={busy||disabled} onChange={event=>setPassword(event.target.value)}/></label>
-      <label className="enrollment-consent"><input type="checkbox" checked={consent} disabled={busy||disabled} onChange={event=>setConsent(event.target.checked)}/>共有記録の扱いと、定期購入の解約は別の手続きであることを確認しました</label>
+      <label className="enrollment-consent"><input type="checkbox" checked={consent} disabled={busy||disabled} onChange={event=>setConsent(event.target.checked)}/>共有記録の扱いと、申請の受付と削除の完了が別であることを確認しました</label>
       <button className="secondary-button" disabled={busy||disabled||!consent||!password}>{retrying?'同じ申請番号で再送する':'退会を申請する'}</button>
       <button type="button" className="text-button" disabled={busy} onClick={()=>{setForm(false);setRetrying(false);setPassword('');setConsent(false);}}>申請せずに閉じる</button>
     </form>}

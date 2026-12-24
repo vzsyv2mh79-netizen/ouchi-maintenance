@@ -381,7 +381,7 @@ import Security
                     Text(statusMessage(status.state)).accessibilityIdentifier("closure-custody.status")
                 }
             }
-            if let cleanup, confirmed, status?.state == .complete {
+            if cleanup != nil, confirmed, status?.state == .complete {
                 Section("この端末に残る情報") {
                     Text("アプリ内の保存記録・通知・ログイン情報を整理できます。退会処理の確認情報は残します。自分で共有・保存したファイルは別に確認してください。")
                     Button("この端末内の情報を整理", role: .destructive) { localConfirmation = .cleanup }

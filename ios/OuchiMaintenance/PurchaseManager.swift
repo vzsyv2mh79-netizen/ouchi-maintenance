@@ -38,6 +38,7 @@ final class PurchaseManager: ObservableObject {
     // Dedicated hosted-test module only. Shipping targets never define this flag.
     // No local entitlement: the test persistence callback is still required.
     private var localFixtureWindow: NSWindow?
+    private(set) var localFinishCalls: [UInt64] = []
     convenience init(localStoreKitFixtureWindow window: NSWindow, tipsOnly: Bool = false) throws {
         self.init(environment: .sandbox, tipsOnly: tipsOnly)
         guard Bundle.main.bundleIdentifier == "dev.ouchi.review.storekit.catalog",
@@ -55,6 +56,25 @@ final class PurchaseManager: ObservableObject {
     }
     @Published private(set) var products: [Product] = []
     @Published private(set) var needsRetry = false
+    // A delivery or an unfinished scan can also start outside the purchase UI.
+    // Never offer a second tip while the status of a previous one is uncertain.
+    @Published private(set) var checkingTips = false
+    private var tipOperations = 0
+    private var scanComplete = false
+    private var retryRevision = 0
+    // In-memory replay suppression only. Never used to grant an entitlement.
+    private var refundedTips: [UInt64: (account: UUID, revoked: Date)] = [:]
+    var tipCheckoutBlocked: Bool { tipsOnly && (needsRetry || checkingTips || !scanComplete) }
+    private func beginTipOperation() {
+        guard tipsOnly else { return }
+        tipOperations += 1
+        checkingTips = true
+    }
+    private func endTipOperation(_ generation: Int) {
+        guard tipsOnly, bindingGeneration == generation else { return }
+        tipOperations -= 1
+        checkingTips = tipOperations > 0
+    }
     private var observer: Task<Void, Never>?
     private var bindingGeneration = 0
     private var boundAccount: UUID?
@@ -78,11 +98,16 @@ final class PurchaseManager: ObservableObject {
                    !self.ids.contains(entry.productID) || entry.environment != self.storeEnvironment ||
                    entry.appAccountToken != account { continue }
                 do { try await self.deliver(result, account: account, finish: true) }
-                catch { if self.bindingGeneration == expected, self.boundAccount == account, !Task.isCancelled { self.needsRetry = true } }
+                catch { if self.bindingGeneration == expected, self.boundAccount == account, !Task.isCancelled { self.markRetryNeeded() } }
             }
         }
     }
-    func stopObserving() { bindingGeneration += 1; boundAccount = nil; verifiedSubscriptionPromptGuard = nil; observer?.cancel(); observer = nil }
+    func stopObserving() {
+        bindingGeneration += 1; boundAccount = nil; verifiedSubscriptionPromptGuard = nil
+        observer?.cancel(); observer = nil
+        tipOperations = 0; scanComplete = false
+        checkingTips = false
+    }
     private func rememberSubscriptionForPrompt(_ transaction: Transaction) {
         guard transaction.productType == .autoRenewable else { return }
         if let current = verifiedSubscriptionPromptGuard,
@@ -100,10 +125,25 @@ final class PurchaseManager: ObservableObject {
         let expected = bindingGeneration
         try Task.checkCancellation()
         rememberSubscriptionForPrompt(transaction)
-        try await persist(result.jwsRepresentation)
-        guard bindingGeneration == expected, boundAccount == account else { throw CancellationError() }
-        try Task.checkCancellation()
-        if finish { await transaction.finish() }
+        beginTipOperation()
+        defer { endTipOperation(expected) }
+        do {
+            try await persist(result.jwsRepresentation)
+            guard bindingGeneration == expected, boundAccount == account else { throw CancellationError() }
+            try Task.checkCancellation()
+            if tipsOnly, let date = transaction.revocationDate {
+                refundedTips[transaction.id] = (account, date)
+            }
+            if finish {
+                #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
+                if localFixtureWindow != nil { localFinishCalls.append(transaction.id) }
+                #endif
+                await transaction.finish()
+            }
+        } catch {
+            if tipsOnly, bindingGeneration == expected { markRetryNeeded() }
+            throw error
+        }
     }
     private func expectedType(for id: String) -> Product.ProductType {
         id.hasPrefix("ouchi.tip.") ? .consumable : .autoRenewable
@@ -262,7 +302,7 @@ final class PurchaseManager: ObservableObject {
         try Task.checkCancellation()
         return pending
     }
-    func markRetryNeeded() { needsRetry = true }
+    func markRetryNeeded() { retryRevision += 1; needsRetry = true }
     private func descriptor(_ product: Product) -> StoreProductDescriptor {
         let kind: StoreProductDescriptor.Kind = product.type == .consumable ? .consumable : product.type == .autoRenewable ? .autoRenewable : .other
         var period: StoreProductDescriptor.Period?
@@ -290,6 +330,7 @@ final class PurchaseManager: ObservableObject {
         guard ids.contains(product.id), product.type == expectedType(for: product.id),
               products.contains(where: { descriptor($0)==descriptor(product) }),
               persist != nil, boundAccount == account else { throw PurchaseError.notConfigured }
+        guard !tipCheckoutBlocked else { throw PurchaseError.tipCheckRequired }
         guard purchaseReservation == nil else { throw PurchaseError.purchaseInProgress }
         let reservation = UUID()
         purchaseReservation = reservation
@@ -322,6 +363,8 @@ final class PurchaseManager: ObservableObject {
         }
         guard expected == bindingGeneration, boundAccount == account, persist != nil else { throw CancellationError() }
         try Task.checkCancellation()
+        // A delayed StoreKit update can arrive while AppTransaction is awaited.
+        guard !tipCheckoutBlocked else { throw PurchaseError.tipCheckRequired }
         let result: Product.PurchaseResult
         #if DEBUG && OUCHI_LOCAL_STOREKIT_TESTS && os(macOS)
         if let window = localFixtureWindow {
@@ -393,20 +436,46 @@ final class PurchaseManager: ObservableObject {
         try Task.checkCancellation()
         return RestoreOutcome(savedTransactions: saved, otherAccountSubscriptionFound: otherAccountSubscription)
     }
-    func observeUnfinished(account: UUID) async throws {
+    func observeUnfinished(account: UUID, reconcileRefunds: Bool = false) async throws {
         guard persist != nil, boundAccount == account else { throw PurchaseError.notConfigured }
         let expected = bindingGeneration
+        let revision = retryRevision
+        beginTipOperation()
+        defer { endTipOperation(expected) }
         for await result in Transaction.unfinished {
             guard expected == bindingGeneration, boundAccount == account else { throw CancellationError() }
-            guard case .verified(let transaction) = result,
-                  ids.contains(transaction.productID), transaction.environment == storeEnvironment,
-                  transaction.appAccountToken == account,
-              transaction.productType == expectedType(for: transaction.productID) else { continue }
+            guard case .verified(let transaction) = result else {
+                if tipsOnly { markRetryNeeded(); throw PurchaseError.unverified }
+                continue
+            }
+            guard ids.contains(transaction.productID), transaction.environment == storeEnvironment,
+                  transaction.appAccountToken == account else { continue }
+            guard transaction.productType == expectedType(for: transaction.productID) else {
+                if tipsOnly { markRetryNeeded(); throw PurchaseError.unverified }
+                continue
+            }
             try await deliver(result, account: account, finish: true)
+        }
+        // A finished consumable can be absent from both unfinished and live
+        // updates after a refund. Only consult history on an explicit recheck.
+        if tipsOnly && reconcileRefunds {
+            for await result in Transaction.all {
+                try Task.checkCancellation()
+                guard expected == bindingGeneration, boundAccount == account else { throw CancellationError() }
+                guard case .verified(let entry) = result,
+                      let date = entry.revocationDate, entry.environment == storeEnvironment,
+                      entry.productType == .consumable, ids.contains(entry.productID),
+                      entry.appAccountToken == account else { continue }
+                if let saved = refundedTips[entry.id], saved.account == account, saved.revoked == date { continue }
+                try await deliver(result, account: account, finish: false)
+            }
         }
         guard expected == bindingGeneration, boundAccount == account else { throw CancellationError() }
         try Task.checkCancellation()
+        // An observer failure during this pass belongs to a later check.
+        guard !tipsOnly || revision == retryRevision else { throw PurchaseError.tipCheckRequired }
+        scanComplete = true
         needsRetry = false
     }
-    enum PurchaseError: Error { case restoreNotFound, notConfigured, unverified, subscriptionAlreadyActive, subscriptionBoundElsewhere, purchaseInProgress, purchaseNotActive }
+    enum PurchaseError: Error { case tipCheckRequired, restoreNotFound, notConfigured, unverified, subscriptionAlreadyActive, subscriptionBoundElsewhere, purchaseInProgress, purchaseNotActive }
 }

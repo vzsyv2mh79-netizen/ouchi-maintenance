@@ -15,7 +15,7 @@ import OuchiCore
         if bad == "number" { object["enrolled"] = 1 }
         if bad == "extra" { object["extra"] = true }
         let data = try JSONSerialization.data(withJSONObject: object)
-        return AccountEnrollmentAPI(isolatedDevelopment: true, loopbackPort: 1) { request in
+        return AccountEnrollmentAPI() { request in
             precondition(request.url?.absoluteString == "https://ouchi-maintenance.vercel.app/api/account/enrollment")
             precondition(request.cachePolicy == .reloadIgnoringLocalCacheData)
             precondition(request.value(forHTTPHeaderField: "X-Ouchi-App-Epoch") == nil)
@@ -43,7 +43,7 @@ import OuchiCore
             do { _ = try await api(value, enrolled: true, bad: bad).load(account: account, token: token()); fatalError("Invalid receipt accepted") } catch { }
         }
         let reviewURL = URL(string: "https://ouchi-maintenance-goqc5ev76-gfgz4m9pkm-8942.vercel.app/api/account/enrollment")!
-        let review = AccountEnrollmentAPI(server: .sandboxReview, environment: .sandbox, isolatedDevelopment: true) { request in
+        let review = AccountEnrollmentAPI(server: .sandboxReview, environment: .sandbox) { request in
             precondition(request.url == reviewURL && request.value(forHTTPHeaderField: "Authorization") != nil)
             precondition(request.cachePolicy == .reloadIgnoringLocalCacheData)
             var body: [String: Any] = value
@@ -58,6 +58,21 @@ import OuchiCore
         precondition(reviewState.epochID == epoch)
         let reviewReceipt = try await review.register(account: account, token: token(), password: "synthetic", requestID: requestID)
         precondition(reviewReceipt == epoch)
+        var invalidLocalRoutes: [(BillingServer, UInt16)] = [(.production, 0), (.sandboxReview, 3000)]
+        #if !DEBUG
+        invalidLocalRoutes.append((.production, 3000))
+        #endif
+        for (server, port) in invalidLocalRoutes {
+            let invalid = AccountEnrollmentAPI(server: server, environment: .sandbox,
+                                               isolatedDevelopment: true, loopbackPort: port) { _ in
+                fatalError("Isolated enrollment reached a network transport")
+            }
+            do { _ = try await invalid.load(account: account, token: token()); fatalError("Invalid local read accepted") }
+            catch { precondition(error as? CloudError == .invalidInput) }
+            do { _ = try await invalid.register(account: account, token: token(), password: "synthetic", requestID: requestID)
+                fatalError("Invalid local registration accepted") }
+            catch { precondition(error as? CloudError == .invalidInput) }
+        }
         let refused = AccountEnrollmentAPI(server: .sandboxReview, environment: .production) { _ in
             fatalError("Production review enrollment transmitted credentials")
         }

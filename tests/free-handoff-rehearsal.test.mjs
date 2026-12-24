@@ -10,6 +10,7 @@ for(const actor of [owner,recipient]){
   const run=async(sql,args=[]) => (await db.query(sql,args)).rows;
   await db.exec('reset role');
   await db.exec(readFileSync('supabase/candidates/free-family-care.sql','utf8'));
+  await db.exec(readFileSync('supabase/candidates/free-family-edit-cutover.sql','utf8'));
   await db.exec('update public.maintenance_history set "completedAt"=current_date-5');
   await run("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:actor,session_id:actor===owner?os:rs})]);
   await db.exec('set role authenticated');
