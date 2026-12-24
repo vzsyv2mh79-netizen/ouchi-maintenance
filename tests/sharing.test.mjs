@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import {PGlite} from '@electric-sql/pglite';
 const {outputText}=ts.transpileModule(readFileSync('lib/homes.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}});
-const {selectHome}=await import('data:text/javascript;base64,'+Buffer.from(outputText).toString('base64'));
+const {selectHome,reconcileHome}=await import('data:text/javascript;base64,'+Buffer.from(outputText).toString('base64'));
 test('home selection keeps every product, task and history within the selected home',()=>{
  const data={homes:[{id:'a'},{id:'b'}],products:[{id:'pa',homeId:'a'},{id:'pb',homeId:'b'}],tasks:[{id:'ta',productId:'pa'},{id:'tb',productId:'pb'}],history:[{id:'ha',productId:'pa'},{id:'hb',productId:'pb'}]};
  const result=selectHome(data,'b');assert.deepEqual(result,{homes:[data.homes[1]],products:[data.products[1]],tasks:[data.tasks[1]],history:[data.history[1]]});assert.equal(data.products.length,2);
@@ -50,4 +50,21 @@ test('Postgres family invitation, expiry, replay, revocation and household acces
   await db.exec('reset role');assert.equal((await db.query('select * from auth.users')).rows.length,3);
   await db.exec('reset role;set role anon');await assert.rejects(()=>db.query('select public.erase_maintenance_data()'));await assert.rejects(()=>join(second));await assert.rejects(()=>db.query('select maintenance_private.access_home($1)',[first.id]));
  }finally{await db.close();}
+});
+
+test('cloud drafts stay in the same home on rename and never move into a fallback home',()=>{
+ const a={id:'a',role:'member',name:'A'}, b={id:'b',role:'owner',name:'B'};
+ const old={homes:[a,b],products:[{id:'p',homeId:'a'}],tasks:[{id:'t',productId:'p'}]};
+ const reordered={...old,homes:[b,{...a,name:'Z'}]};
+ const next=(data,selected='a',product='p',task='t')=>reconcileHome(old,data,selected,product,task);
+ assert.deepEqual(next(reordered,'',null,null),{id:'a',lostHome:false,close:false});
+ assert.deepEqual(next(reordered),{id:'a',lostHome:false,close:false});
+ const lost={homes:[b],products:[],tasks:[]};
+ assert.deepEqual(next(lost,'a',null,null),{id:'b',lostHome:true,close:true});
+ assert.deepEqual(next(lost,'b',null,null),{id:'b',lostHome:false,close:false});
+ assert.equal(next({...lost,homes:[]}).id,undefined);
+ assert.equal(next({...old,homes:[{...a,role:'owner'},b]}).close,true);
+ assert.equal(next({...old,products:[{id:'p',homeId:'b'}]}).close,true);
+ assert.equal(next({...old,tasks:[{id:'t',productId:'other'}]}).close,true);
+ assert.equal(next({...old,tasks:[]},'a','p',null).close,false);
 });

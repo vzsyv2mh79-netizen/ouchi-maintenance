@@ -4,12 +4,13 @@ import UIKit
 /// In-memory sample only; never authenticates or purchases.
 @MainActor
 final class LargeTextInteractionTests: XCTestCase {
-    private func launch(tab: Int, releaseLayout: Bool = false, twoHomes: Bool = false, offlineRetry: Bool = false, requiresPhoneTabBar: Bool = true) -> XCUIApplication {
+    private func launch(tab: Int, releaseLayout: Bool = false, twoHomes: Bool = false, offlineRetry: Bool = false, lostAccess: String? = nil, requiresPhoneTabBar: Bool = true) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "dev.ouchi.review.storecaptures")
         app.launchEnvironment["OUCHI_REVIEW_CAPTURE_TAB"] = String(tab)
         if releaseLayout { app.launchEnvironment["OUCHI_REVIEW_AUDIT_RELEASE_LAYOUT"] = "1" }
         if twoHomes { app.launchEnvironment["OUCHI_REVIEW_TWO_HOMES"] = "1" }
+        if let lostAccess { app.launchEnvironment["OUCHI_REVIEW_LOST_ACCESS"] = lostAccess }
         if offlineRetry { app.launchEnvironment["OUCHI_REVIEW_OFFLINE_RETRY"] = "1" }
         app.launchArguments = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
         app.launch()
@@ -558,6 +559,57 @@ final class LargeTextInteractionTests: XCTestCase {
         app.buttons[expected].tap()
         XCTAssertTrue(app.buttons[original].waitForExistence(timeout: 10))
         app.terminate()
+    }
+
+    func testRemovedHomeInvalidatesPreparedExport() {
+        let app = launch(tab: 4, releaseLayout: true, twoHomes: true, lostAccess: "partial")
+        defer { app.terminate() }
+        let export = app.buttons["すべての記録を書き出す"]
+        reach(export, in: app)
+        export.tap()
+        let share = app.buttons["ファイルを共有・保存"]
+        XCTAssertTrue(share.waitForExistence(timeout: 10))
+        reach(share, in: app)
+        app.tabBars.buttons["やること"].tap()
+        let task = app.staticTexts["フィルター確認（サンプル）"]
+        XCTAssertTrue(task.waitForExistence(timeout: 10))
+        app.navigationBars.buttons["再読み込み"].tap()
+        let chooser = app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@", "住まいを切り替える", "残った住まい")).firstMatch
+        XCTAssertTrue(chooser.waitForExistence(timeout: 12))
+        XCTAssertFalse(task.exists)
+        capture(app, name: "remaining-home")
+        app.tabBars.buttons["設定"].tap()
+        reach(export, in: app)
+        reach(app.buttons["バックアップから復元"], in: app)
+        XCTAssertFalse(share.exists)
+        XCTAssertTrue(export.isEnabled)
+        capture(app, name: "remaining-home-no-old-file")
+    }
+
+    func testDeniedReloadClosesEditorAndDoesNotOfferCachedData() {
+        let app = launch(tab: 2, releaseLayout: true, lostAccess: "closed")
+        defer { app.terminate() }
+        let product = app.buttons["空気清浄機（サンプル）"]
+        reach(product, in: app)
+        product.tap()
+        let model = app.textFields["品番"]
+        XCTAssertTrue(model.waitForExistence(timeout: 10))
+        app.tabBars.buttons["やること"].tap()
+        let task = app.staticTexts["フィルター確認（サンプル）"]
+        XCTAssertTrue(task.waitForExistence(timeout: 10))
+        app.navigationBars.buttons["再読み込み"].tap()
+        let alert = app.alerts["おうちメンテ"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 12))
+        XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "記録を利用できません")).firstMatch.exists)
+        alert.buttons["閉じる"].tap()
+        XCTAssertFalse(app.buttons["offline.retry"].exists)
+        XCTAssertFalse(task.exists)
+        app.tabBars.buttons["製品"].tap()
+        XCTAssertTrue(app.buttons["製品を追加"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["製品を追加"].isEnabled)
+        XCTAssertFalse(product.exists)
+        XCTAssertFalse(model.exists)
+        capture(app, name: "no-access-no-editor")
     }
 
     func testOfflineRetryPreservesRecordsUntilConnectionRecovers() {

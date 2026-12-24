@@ -10,7 +10,7 @@ import { PushControls } from "./push-controls";
 
 import Link from "next/link";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Archive, ArrowLeft, CalendarDays, Check, CheckCircle2, ChevronRight,
   ClipboardCheck, Clock3, History, Home, House, Info, LayoutGrid,
@@ -25,7 +25,7 @@ import { CloudAccount, sharedHomeProtected } from "./cloud-account";
 import { manualTermsUrl } from "@/lib/manual-evidence";
 import { ManualLookupControls } from "./manual-lookup-controls";
 import { HomeControls } from "./home-controls";
-import { selectHome } from "@/lib/homes";
+import { reconcileHome, selectHome } from "@/lib/homes";
 import { CalendarControls } from "./calendar-controls";
 import { CloudImportControls } from "./cloud-import-controls";
 import { InstallControls } from "./install-controls";
@@ -76,6 +76,25 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
     setEditProduct(null); setEditTask(null); setToast(null);
     setReady(false); setLoadError("denied");
   };
+  // A user may switch homes or open an editor while a refresh is in flight.
+  // Always reconcile its response against the latest committed selection.
+  const acceptCloud = useRef<(value: AppData) => boolean>(() => false);
+  useLayoutEffect(() => {
+    acceptCloud.current = value => {
+      const target = reconcileHome(data, value, homeId,
+        editTask?.productId ?? editProduct?.id ?? selectedProduct, editTask?.id ?? null);
+      if (!target.id) { discardDeniedHousehold(); return false; }
+      setHomeId(target.id);
+      setData(value);
+      if (target.close) {
+        setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
+        setToast(target.lostHome
+          ? "住まいの共有状態が変わりました。保存先を確認してください。"
+          : "編集していた記録が見つからないため、画面を閉じました。");
+      }
+      return true;
+    };
+  });
   useEffect(() => {
     const client = getSupabase();
     if (!client) return;
@@ -88,9 +107,12 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
     if (!authReady) return;
     let active = true;
     generation.current += 1;
-    setHomeId(""); setReady(false); setLoadError(null); setStorageError(false); setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
+    setHomeId(""); setReady(false); setToast(null); setLoadError(null); setStorageError(false); setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
     if (cloudUser) {
-      loadCloud().then((value) => { if (active) { setData(value); setReady(true); } })
+      loadCloud().then((value) => { if (active) {
+        if (!value.homes[0]?.id) { discardDeniedHousehold(); return; }
+        setHomeId(value.homes[0].id); setData(value); setReady(true);
+      } })
         .catch(error => {
           if (!active) return;
           if (householdAccessDenied(error)) discardDeniedHousehold();
@@ -134,7 +156,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       if (document.visibilityState !== "visible" || operation.current) return;
       const id = ++refreshSequence.current;
       void loadCloud().then(value => {
-        if (listening && id === refreshSequence.current) setData(value);
+        if (listening && id === refreshSequence.current) acceptCloud.current(value);
       }).catch(error => {
         if (!listening || id !== refreshSequence.current) return;
         if (householdAccessDenied(error)) discardDeniedHousehold();
@@ -153,7 +175,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
     operation.current = true; setBusy(true);
     const currentGeneration = generation.current;
     try {
-      if (cloudUser) { await remote(); const value = await loadCloud(); if (generation.current === currentGeneration) setData(value); }
+      if (cloudUser) { await remote(); const value = await loadCloud(); if (generation.current === currentGeneration && !acceptCloud.current(value)) return; }
       else {
         const expectedSnapshot = localSnapshot.current;
         const write = () => {
@@ -190,7 +212,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
           try {
             const latest = await loadCloud();
             if (generation.current !== currentGeneration) return;
-            setData(latest);
+            if (!acceptCloud.current(latest)) return;
             setEditTask(null);
             setToast("編集中に内容が変わったため保存せず、最新の記録を表示しました。");
           } catch (error) {
@@ -262,7 +284,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       if (window.confirm("この完了を取り消し、家族の予定も元に戻しますか？完了から10分以内で、その後に変更がない場合に限ります。"))
         void commitChange(data, () => undoCompletion(id), "完了を取り消しました");
     } : undefined} />
-    : <SettingsPage showPolicies={showPolicies} account={cloudUser} key={cloudUser ?? "local"} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
+    : <SettingsPage showPolicies={showPolicies} account={cloudUser} key={JSON.stringify([cloudUser, currentHome.id, currentHome.role])} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
 
   if (!ready || loadError) {
     const canEnroll = process.env.NEXT_PUBLIC_OUCHI_EXPLICIT_ENROLLMENT_ENABLED === "true";
@@ -295,7 +317,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       {modal === "task" && selectedProduct && <TaskModal productId={selectedProduct} onClose={() => setModal(null)} onSave={addTask} />}
       {editProduct && <ProductModal initial={editProduct} homeId={editProduct.homeId} onClose={() => setEditProduct(null)} onSave={(product) => { void commitChange({ ...data, products: data.products.map(p => p.id === product.id ? product : p) }, () => updateProduct(product), "製品を更新しました"); }} />}
       {editTask && <TaskModal initial={editTask} productId={editTask.productId} onClose={() => setEditTask(null)} onSave={(task) => { void commitChange({ ...data, tasks: data.tasks.map(t => t.id === task.id ? task : t) }, () => updateTask(task, editTask), "項目を更新しました"); }} />}
-      {toast && <div className="toast"><span className="toast-check"><Check size={16} /></span>{toast}</div>}
+      {toast && <div className="toast" role="status"><span className="toast-check"><Check size={16} /></span>{toast}</div>}
     </div>
   );
 }

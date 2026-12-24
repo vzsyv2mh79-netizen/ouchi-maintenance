@@ -482,6 +482,23 @@ final class HouseholdAPITests: XCTestCase {
         do { try await api.complete(task: "task-1", token: "synthetic-user-session"); XCTFail("must fail") }
         catch { XCTAssertEqual(error as? CloudError, .authenticationRequired) }
     }
+    func testHouseholdRefreshInvalidatesOnlyOnLossOrChangeOfExistingAccess() throws {
+        func sample(_ homes: [[String:String]]) throws -> Household {
+            let bytes = try JSONSerialization.data(withJSONObject: ["homes":homes, "products":[], "tasks":[], "history":[]])
+            return try JSONDecoder().decode(Household.self, from: bytes)
+        }
+        let owner = ["id":"a", "role":"owner", "name":"A", "kind":"home"]
+        let member = ["id":"b", "role":"member", "name":"B", "kind":"home"]
+        let previous = try sample([owner,member])
+        var renamed = owner; renamed["name"] = "Z"
+        var demoted = owner; demoted["role"] = "member"
+        XCTAssertFalse(try sample([member,renamed]).lostHomeAccess(comparedTo:previous))
+        XCTAssertFalse(try previous.lostHomeAccess(comparedTo:sample([member])))
+        XCTAssertTrue(try sample([owner]).lostHomeAccess(comparedTo:previous))
+        XCTAssertTrue(try sample([member,demoted]).lostHomeAccess(comparedTo:previous))
+        XCTAssertTrue(try sample([]).lostHomeAccess(comparedTo:previous))
+    }
+
     func testHouseholdFilterKeepsOtherHomesOutAndExportRetainsEverything() throws {
         let json = #"{"homes":[{"id":"a","name":"家","kind":"home"},{"id":"b","name":"別宅","kind":"second"}],"products":[{"id":"p1","homeId":"a","categoryId":"washer","maker":"メーカー","name":"洗濯機","modelNumber":"A"},{"id":"p2","homeId":"b","categoryId":"washer","maker":"メーカー","name":"洗濯機","modelNumber":"B"}],"tasks":[{"id":"t1","productId":"p1","name":"掃除","kind":"掃除","intervalDays":7,"nextDueAt":"2026-10-12","sourceKind":"ユーザー設定"},{"id":"t2","productId":"p2","name":"掃除","kind":"掃除","intervalDays":7,"nextDueAt":"2026-10-11","sourceKind":"ユーザー設定"}],"history":[{"id":"h1","taskId":"t1","productId":"p1","completedAt":"2026-10-10"},{"id":"h2","taskId":"t2","productId":"p2","completedAt":"2026-10-09"}]}"#
         let data = try JSONDecoder().decode(Household.self, from: Data(json.utf8))

@@ -54,10 +54,36 @@ struct FormalChannelSelection {
 }
 
 @MainActor final class NativeStore: ObservableObject {
+    @Published private(set) var householdAccessRevision = UUID()
     @Published private(set) var household: Household? { didSet {
         report = nil; reportGeneration += 1
-        if !showingOfflineSnapshot, let household, let snapshotAccount {
-            try? snapshotStorage?.write(OfflineSnapshot(account: snapshotAccount, household: household))
+        guard let household else {
+            if oldValue != nil { householdAccessRevision = UUID() }
+            return
+        }
+        let changedAccess = oldValue.map { household.lostHomeAccess(comparedTo: $0) } ?? false
+        if changedAccess {
+            // An otherwise successful response can still revoke a single home.
+            // Close any editor, member list, invite or export from the old scope.
+            householdAccessRevision = UUID()
+            clearFamily()
+            if !clearShareableFiles() {
+                message = "共有状態が変わりました。端末の一時ファイルを整理できないため、ログアウトして再度確認してください。"
+            }
+        }
+        if !household.homes.contains(where: { $0.id == homeID }) {
+            homeID = household.homes.first?.id ?? ""
+        }
+        if !showingOfflineSnapshot, let snapshotAccount {
+            do {
+                try snapshotStorage?.write(OfflineSnapshot(account: snapshotAccount, household: household))
+            } catch {
+                // A failed overwrite must not restore a revoked home at next launch.
+                if changedAccess {
+                    do { try snapshotStorage?.write(nil) }
+                    catch { message = "端末の保存済み記録を整理できません。ログアウトして再度確認してください。" }
+                }
+            }
         }
     } }
     @Published private(set) var showingOfflineSnapshot = false
@@ -1313,26 +1339,25 @@ struct FormalChannelSelection {
             message = (message.map { $0 + "\n" } ?? "") + "端末内の保存記録や一時ファイルを一部削除できませんでした。アプリを開き直して、再度ログアウトしてください。"
         }
     }
-    private func clearTemporaryExports() -> Bool {
+    // Retain failed cleanup paths privately, never as available share links.
+    private var pendingExportCleanup = Set<URL>()
+    private func clearShareableFiles() -> Bool {
         attachmentExportGeneration += 1
-        // Keep failed paths so a later logout can retry their removal.
-        func remove(_ url: URL?) -> Bool {
-            guard let url else { return true }
-            do {
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-                return true
-            } catch { return false }
+        pendingExportCleanup.formUnion([exportURL, calendarURL, attachmentExportURL].compactMap { $0 })
+        exportURL = nil; calendarURL = nil; attachmentExportURL = nil
+        for url in Array(pendingExportCleanup) {
+            do { try FileManager.default.removeItem(at: url) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+            catch { continue }
+            pendingExportCleanup.remove(url)
         }
+        return pendingExportCleanup.isEmpty
+    }
+    private func clearTemporaryExports() -> Bool {
         var pendingRemoved = true
         do { try pendingAttachmentStorage?.write(nil) } catch { pendingRemoved = false }
         do { try pendingRemovalStorage?.write(nil) } catch { pendingRemoved = false }
-        let backupRemoved = remove(exportURL)
-        let calendarRemoved = remove(calendarURL)
-        let attachmentRemoved = remove(attachmentExportURL)
-        if backupRemoved { exportURL = nil }
-        if calendarRemoved { calendarURL = nil }
-        if attachmentRemoved { attachmentExportURL = nil }
-        return pendingRemoved && backupRemoved && calendarRemoved && attachmentRemoved
+        return clearShareableFiles() && pendingRemoved
     }
     func prepareExport() {
         guard !busy, let household, let account = snapshotAccount else { return }
@@ -2485,7 +2510,6 @@ struct FormalChannelSelection {
             let notificationState = (try? await reconcileReminders(data: value, credentials: credentials)) ?? false
             guard expected == generation else { return }
             remindersEnabled = notificationState
-            if !value.homes.contains(where: { $0.id == homeID }) { homeID = value.homes.first?.id ?? "" }
         } catch {
             if expected == generation {
                 let accessDenied = error as? HouseholdAPI.RecordAccessError == .closedOrUnregistered
@@ -2617,10 +2641,6 @@ struct FormalChannelSelection {
         guard let data = household, data.homes.count > 1,
               data.homes.first(where: { $0.id == id })?.role == "owner" else { return false }
         let success = await save(failureHint: "削除できない場合は、各製品の写真・保証書で保存済み・家族共有・削除確認待ちのファイルを先に確認してください。") { api, token in try await api.deleteRecord(.home, id: id, token: token) }
-        if success, household?.homes.contains(where: { $0.id == homeID }) != true {
-            clearFamily()
-            homeID = household?.homes.first?.id ?? ""
-        }
         return success
     }
     func restoreBackup(_ value: Household) async -> Bool {
@@ -2631,7 +2651,8 @@ struct FormalChannelSelection {
     }
     func clearFamily() { familyGeneration += 1; familyMembers = []; inviteCode = nil; familyHomeID = nil }
     func loadMembers(home: String) async {
-        guard !busy, home == homeID, let api, let session else { return }
+        guard !busy, home == homeID, household?.homes.contains(where: { $0.id == home }) == true,
+              let api, let session else { return }
         clearFamily(); busy = true
         let expectedFamily = familyGeneration
         let expected = generation

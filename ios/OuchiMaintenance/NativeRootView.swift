@@ -25,7 +25,7 @@ struct NativeRootView: View {
                     NativeSettings().tabItem { Label("設定", systemImage: "gearshape") } .tag(4)
                 }
                 // Dismiss detail/editor stacks that captured private values.
-                .id(store.household != nil)
+                .id(store.householdAccessRevision)
             } else { SignInView() }
             }
         }
