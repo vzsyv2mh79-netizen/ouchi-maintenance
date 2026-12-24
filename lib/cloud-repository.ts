@@ -8,6 +8,12 @@ function client() {
   if (!value) throw new Error("クラウド保存の設定がありません。");
   return value;
 }
+export function householdAccessDenied(error: unknown) {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  if (error.code === "42501" || error.code === "PGRST301" || error.code === "PGRST303") return true;
+  return error.code === "P0001" && "message" in error && error.message === "App account closed";
+}
+
 export async function loadCloud(): Promise<AppData> {
   const { data, error } = await client().rpc("load_household");
   if (error) throw error;

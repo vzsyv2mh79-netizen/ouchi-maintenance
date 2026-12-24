@@ -24,6 +24,8 @@ struct NativeRootView: View {
                     HistoryList().tabItem { Label("履歴", systemImage: "clock.arrow.circlepath") } .tag(3)
                     NativeSettings().tabItem { Label("設定", systemImage: "gearshape") } .tag(4)
                 }
+                // Dismiss detail/editor stacks that captured private values.
+                .id(store.household != nil)
             } else { SignInView() }
             }
         }

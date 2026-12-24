@@ -6,10 +6,10 @@ import {randomUUID} from 'node:crypto';
 import {createAccountContentReviewPorts} from '../../lib/closure-account-content-review.mjs';
 import {createReviewedRetirement} from '../../lib/reviewed-retirement.mjs';
 
-// Only for the disposable full migration set with synthetic Auth.
+// Only for the disposable full migration set with synthetic accounts.
 export async function prepareCareRetirement(db,user,session,epoch,{beforeRetirementCommit}={}){
   const local=db instanceof pg.Client && db.host===process.env.FREE_TEST_SOCKET
-    && /^\/private\/tmp\/free-care-[A-Za-z0-9_-]+$/.test(db.host)
+    && /^\/private\/tmp\/(?:free-care-[A-Za-z0-9_-]+|ouchi-scoped-pg-[A-Za-z0-9_-]+\/s)$/.test(db.host)
     && db.database==='postgres' && db.user==='ouchi_fixture' && db.port===5432;
   assert.ok(local || (db instanceof PGlite && (!db.dataDir || db.dataDir==='memory://')),
     'Expected a disposable care database');

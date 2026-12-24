@@ -51,7 +51,7 @@ test('completion receipts, consent boundaries and undo on the full disposable sc
   await assert.rejects(edit(current,{...current,lastCompletedAt:null}),/Task changed/);
   await assert.rejects(edit(current,{...current,productId:home}),/Task changed/);
   await act(other);
-  await assert.rejects(edit(current,proposed),/Task unavailable/);
+  await assert.rejects(edit(current,proposed),{code:'42501',message:'App account closed'});
   await assert.rejects(q('select maintenance_private.edit_care_task($1,$2)',[JSON.stringify(current),JSON.stringify(proposed)]),/Task unavailable/);
   await act(owner);
   assert.deepEqual(await edit(current,proposed),[{id:request}]);

@@ -43,4 +43,23 @@
 3. `free-family-edit-cutover.sql` は直接更新の権限を外す第2段階。旧版の編集はここから失敗する。利用者に再読み込み・アップデート方法を案内できることが前提。登録、完了、取り消し、編集、削除、退会、引き継ぎを旧版と新版の両方で照合する。匿名・別の住まい・退会済みの本人が更新できないことも確認する。
 4. 障害時は書き込みを止め、変更前の関数・権限と照合する。元の完了処理には更新権限が必要。権限だけを戻すと古い画面から再び予定を上書きできる。隔離試験の権限復元をそのまま本番で実行しない。停止中の未確定操作は履歴と最新の予定を確認し、まとめて再送しない。
 
-この照合は保存時に値が異なる場合を検出する。同一内容に戻った変更の検出、削除・製品編集の競合保護は対象外。PostgREST経由の実際の権限と応答、通信が途切れた場合の実機の表示は別途確認する。
+この照合は保存時に値が異なる場合を検出する。同一内容に戻った変更の検出、削除・製品編集の競合保護は対象外。ホスト先のPostgREST経由の権限と応答、通信が途切れた場合の実機の表示は別途確認する。
+
+### 端末間の登録と復旧をローカルで確認する
+
+macOSで依存関係を導入済みのリポジトリから実行する。確認時はNode 24、PostgreSQL 17.6、GoTrue 2.197.0、PostgREST 16.8を使用。GoTrue用のディレクトリには実行ファイル `auth-server` と対応する migrations を用意する。PostgRESTが動的ライブラリを見つけられない場合は `--library` でlibpqとGMPのディレクトリを個別に指定する。
+
+```sh
+work=$(mktemp -d)
+swift test --package-path ios --scratch-path "$work/swift-build"
+d="$work/swift-build/debug"
+swiftc -swift-version 6 -parse-as-library -module-cache-path "$work/modules" \
+  -I "$d" -L "$d" -lOuchiCore ios/Tests/FamilyHTTP.swift -o "$work/family-client"
+python3 scripts/test-free-care.py --postgres-bin /path/to/postgres/bin \
+  --auth-runtime /path/to/local-auth --postgrest /path/to/postgrest \
+  --swift-client "$work/family-client"
+```
+
+一時DBと架空の2人のログインで、SwiftとWebの処理をHTTP経由で照合する。ローカルの中継処理で登録確定後の応答を503に差し替え、登録を重ねずに状態確認で復帰できることを調べる。家族間の編集競合、完了と取り消し、応答消失後の再試行、退会後のアクセス拒否と共有認証の存続も確認する。退会の処理はテスト内で一時DBの関数を呼ぶ。実際の運営環境、Vercel、共有Supabase、iPhoneの画面操作はこの試験の対象外。
+
+退会などでアプリの登録が無効な場合、候補SQLは権限エラー（42501）を返す。旧版の登録終了エラー（P0001）でも古い記録を表示しない。単なる通信断と区別し、復旧画面から記録を削除する操作は提供しない。

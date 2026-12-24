@@ -10,7 +10,7 @@ const js = ts.transpileModule(readFileSync('components/cloud-account.tsx', 'utf8
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 }
 }).outputText;
 
-function fixture({ error, confirm = true, signOutFails = false } = {}) {
+function fixture({ error, confirm = true, signOutFails = false, recovery = false } = {}) {
   const state = [], calls = [], exports = {};
   let cursor, mounted = false;
   const client = {
@@ -50,7 +50,7 @@ function fixture({ error, confirm = true, signOutFails = false } = {}) {
       if (Array.isArray(node)) node.forEach(visit);
       else if (node?.props) { nodes.push(node.props); visit(node.props.children); }
     }
-    visit(exports.CloudAccount({ disabled:false, showPolicies:false }));
+    visit(exports.CloudAccount({ disabled:false, showPolicies:false, recovery }));
     mounted = true;
     return nodes;
   }
@@ -58,6 +58,7 @@ function fixture({ error, confirm = true, signOutFails = false } = {}) {
   const button = text => render().find(n => n.children === text);
   const erase = () => button('クラウド記録を永久に削除');
   const input = () => render().find(n => n.onChange);
+  if(recovery)return {button,calls};
   button('このアプリのクラウド記録を削除').onClick();
   assert.ok(render().some(n => typeof n.children === 'string' && n.children.includes('一括削除はできません')));
   assert.ok(erase().disabled);
@@ -65,6 +66,13 @@ function fixture({ error, confirm = true, signOutFails = false } = {}) {
   assert.equal(erase().disabled,false);
   return { erase, calls, message:()=>render().find(n=>n.role==='status')?.children, input, button };
 }
+
+test('a failed cloud load offers sign-out without offering permanent record erasure',()=>{
+  const ui=fixture({recovery:true});
+  assert.ok(ui.button('ログアウト'));
+  assert.equal(ui.button('このアプリのクラウド記録を削除'),undefined);
+  assert.deepEqual(ui.calls,[]);
+});
 
 test('cancel does not send an erasure request or preserve destructive confirmation', async()=>{
   const ui=fixture({ confirm:false });

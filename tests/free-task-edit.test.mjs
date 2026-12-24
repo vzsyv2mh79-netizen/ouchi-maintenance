@@ -19,6 +19,14 @@ function repository(rpc){
   return exported;
 }
 
+test('a rejected household cannot be presented as a temporary network failure',()=>{
+  const {householdAccessDenied}=repository(()=>assert.fail());
+  for(const error of [{code:'42501'},{code:'P0001',message:'App account closed'},{code:'PGRST301'},{code:'PGRST303'}])
+    assert.equal(householdAccessDenied(error),true);
+  for(const error of [undefined,new TypeError('Offline'),{code:'P0001',message:'Task changed'},{code:'503'}])
+    assert.equal(householdAccessDenied(error),false);
+});
+
 test('web edit requires the exact task receipt, with no unsafe fallback on an old or unreachable server',async()=>{
   const original={id:request,productId:owner,name:'Original'};
   const proposed={...original,name:'New'};

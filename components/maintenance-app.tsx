@@ -20,7 +20,7 @@ import { categories } from "@/lib/catalog";
 import { addDays, daysUntil, dueLabel, formatLong, formatShort, today } from "@/lib/date";
 import { createSeedData } from "@/lib/seed";
 import { getSupabase } from "@/lib/supabase";
-import { loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, TaskChangedError, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
+import { householdAccessDenied, loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, TaskChangedError, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
 import { CloudAccount, sharedHomeProtected } from "./cloud-account";
 import { manualTermsUrl } from "@/lib/manual-evidence";
 import { ManualLookupControls } from "./manual-lookup-controls";
@@ -44,8 +44,12 @@ const navItems = [
   { id: "settings", label: "設定", icon: Settings },
 ] as const;
 
+function emptyHousehold(): AppData {
+  return { homes: [{ id: "home-1", name: "わが家", kind: "home" }], products: [], tasks: [], history: [] };
+}
+
 export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
-  const [data, setData] = useState<AppData>(() => ({ homes: [{ id: "home-1", name: "わが家", kind: "home" }], products: [], tasks: [], history: [] }));
+  const [data, setData] = useState<AppData>(emptyHousehold);
   const [homeId, setHomeId] = useState("");
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<Tab>("home");
@@ -58,13 +62,20 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
   const [authReady, setAuthReady] = useState(() => !getSupabase());
   const [cloudUser, setCloudUser] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<"denied" | "unavailable" | null>(null);
   const [storageError, setStorageError] = useState(false);
   const operation = useRef(false);
   const generation = useRef(0);
   const refreshSequence = useRef(0);
   const localSnapshot = useRef<string | null>(null);
   const [, refreshDate] = useState(0);
+  const discardDeniedHousehold = () => {
+    ++refreshSequence.current;
+    setData(emptyHousehold());
+    setHomeId(""); setSelectedProduct(null); setModal(null);
+    setEditProduct(null); setEditTask(null); setToast(null);
+    setReady(false); setLoadError("denied");
+  };
   useEffect(() => {
     const client = getSupabase();
     if (!client) return;
@@ -77,10 +88,14 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
     if (!authReady) return;
     let active = true;
     generation.current += 1;
-    setHomeId(""); setReady(false); setLoadError(false); setStorageError(false); setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
+    setHomeId(""); setReady(false); setLoadError(null); setStorageError(false); setSelectedProduct(null); setModal(null); setEditProduct(null); setEditTask(null);
     if (cloudUser) {
       loadCloud().then((value) => { if (active) { setData(value); setReady(true); } })
-        .catch(() => { if (active) setLoadError(true); });
+        .catch(error => {
+          if (!active) return;
+          if (householdAccessDenied(error)) discardDeniedHousehold();
+          else setLoadError("unavailable");
+        });
     } else {
       try {
         const saved = localStorage.getItem(storageKey);
@@ -120,8 +135,10 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       const id = ++refreshSequence.current;
       void loadCloud().then(value => {
         if (listening && id === refreshSequence.current) setData(value);
-      }).catch(() => {
-        if (listening && id === refreshSequence.current) setToast("最新の記録を取得できません。通信状態を確認し、再読み込みしてください。");
+      }).catch(error => {
+        if (!listening || id !== refreshSequence.current) return;
+        if (householdAccessDenied(error)) discardDeniedHousehold();
+        else setToast("最新の記録を取得できません。通信状態を確認し、再読み込みしてください。");
       });
     };
     document.addEventListener("visibilitychange", refresh);
@@ -162,6 +179,10 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       if (generation.current === currentGeneration) { setModal(null); setEditProduct(null); setEditTask(null); setToast(message); return true; }
     } catch (cause) {
       if (generation.current === currentGeneration) {
+        if (cloudUser && householdAccessDenied(cause)) {
+          discardDeniedHousehold();
+          return;
+        }
         if (cloudUser && cause && typeof cause === 'object' && 'code' in cause && cause.code === '23503') {
           setToast("関連する記録があるため削除できません。製品の「写真・保証書」で、保存済み・家族共有・削除確認待ちのファイルを先に確認してください。"); return;
         }
@@ -172,8 +193,10 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
             setData(latest);
             setEditTask(null);
             setToast("編集中に内容が変わったため保存せず、最新の記録を表示しました。");
-          } catch {
-            if (generation.current === currentGeneration) setLoadError(true);
+          } catch (error) {
+            if (generation.current !== currentGeneration) return;
+            if (householdAccessDenied(error)) discardDeniedHousehold();
+            else setLoadError("unavailable");
           }
           return;
         }
@@ -184,7 +207,7 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
           setToast(cause.message); return;
         }
         setToast(cloudUser ? "保存結果を確認できませんでした。再読み込みして確認してください。" : "端末に保存できませんでした。空き容量やブラウザ設定を確認してください。");
-        if (cloudUser) setLoadError(true);
+        if (cloudUser) setLoadError("unavailable");
       }
     } finally { operation.current = false; setBusy(false); }
   };
@@ -241,7 +264,25 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
     } : undefined} />
     : <SettingsPage showPolicies={showPolicies} account={cloudUser} key={cloudUser ?? "local"} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
 
-  if (!ready || loadError) return <div className="page narrow"><h1>おうちメンテ</h1><p role="status">{loadError ? "記録を読み込めませんでした。通信状態を確認して再読み込みしてください。" : "記録を読み込み中…"}</p>{loadError && <><button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button><CloudAccount disabled={busy} showPolicies={showPolicies} /></>}</div>;
+  if (!ready || loadError) {
+    const canEnroll = process.env.NEXT_PUBLIC_OUCHI_EXPLICIT_ENROLLMENT_ENABLED === "true";
+    const denied = loadError === "denied";
+    return <main className="household-recovery">
+      <h1>おうちメンテ</h1>
+      <section className="recovery-notice">
+        <p role="status">{denied
+          ? "このログインでは記録を表示できません。"
+          : loadError ? "記録を読み込めませんでした。" : "記録を読み込み中…"}</p>
+        {loadError && <>
+          <p>{denied
+            ? canEnroll ? "「登録状態を確認」を押してください。" : "ログイン中のアカウントを確認してください。"
+            : "通信状態を確認してから、もう一度お試しください。"}</p>
+          {(!denied || !canEnroll) && <button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button>}
+        </>}
+      </section>
+      {loadError && <CloudAccount recovery disabled={busy} showPolicies={showPolicies} />}
+    </main>;
+  }
   return (
     <div className="app-shell" inert={busy}>
       <Sidebar cloud={!!cloudUser} active={tab} onChange={(next) => { setTab(next); setSelectedProduct(null); }} />

@@ -88,6 +88,16 @@ public struct HouseholdAPI: Sendable {
         if deletingHome && response.url != request.url { throw CloudError.malformedResponse }
         guard (200..<300).contains(response.statusCode) else {
             if response.statusCode == 401 { throw CloudError.authenticationRequired }
+            // Earlier DB versions return 400/P0001 for an unbound or closed
+            // session. Only this exact refusal is equivalent to access denial.
+            if response.url == request.url, [400, 403].contains(response.statusCode),
+               path.hasPrefix("rest/v1/"), data.count <= 4096,
+               let refusal = try? JSONDecoder().decode(DatabaseRefusal.self, from: data),
+               refusal.message == "App account closed",
+               (response.statusCode == 400 && refusal.code == "P0001") ||
+               (response.statusCode == 403 && refusal.code == "42501") {
+                throw RecordAccessError.closedOrUnregistered
+            }
             // Only the home DELETE trigger can establish that family protection stopped this request.
             if deletingHome, response.statusCode == 400, data.count <= 4096,
                let refusal = try? JSONDecoder().decode(DatabaseRefusal.self, from: data),
@@ -230,6 +240,7 @@ public struct HouseholdAPI: Sendable {
     }
 
     private struct DatabaseRefusal: Decodable { let code: String; let message: String }
+    public enum RecordAccessError: Error, Equatable { case closedOrUnregistered }
     public enum TaskEditError: Error, Equatable { case changed }
     public enum HomeDeletionError: Error, Equatable { case familyStillParticipating }
     public enum DeletableRecord: String, Sendable { case product = "products", task = "maintenance_tasks", home = "homes" }

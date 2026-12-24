@@ -131,6 +131,28 @@ final class HouseholdAPITests: XCTestCase {
         catch { XCTAssertEqual(error as? CloudError, .invalidInput) }
     }
 
+    func testClosedHouseholdDoesNotBecomeAnOfflineReload() async throws {
+        let closed = #"{"code":"P0001","message":"App account closed"}"#
+        let forbidden = #"{"code":"42501","message":"App account closed"}"#
+        for (status, body, foreign, denied) in [
+            (400, closed, false, true), (403, forbidden, false, true),
+            (400, forbidden, false, false), (403, closed, false, false),
+            (400, closed, true, false), (503, closed, false, false),
+            (400, #"{"code":"P0001","message":"Task changed"}"#, false, false),
+            (400, closed + String(repeating: " ", count: 4096), false, false)
+        ] {
+            let api = HouseholdAPI(config: try config()) { req in
+                let url = foreign ? URL(string: "https://example.invalid")! : req.url!
+                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+            do { _ = try await api.load(token: "synthetic"); XCTFail() }
+            catch {
+                if denied { XCTAssertEqual(error as? HouseholdAPI.RecordAccessError, .closedOrUnregistered) }
+                else { XCTAssertEqual(error as? CloudError, .rejected(status)) }
+            }
+        }
+    }
+
     func testStaleTaskEditsCannotResetSharedCompletion() async throws {
         let item = CareTask(id: UUID().uuidString, productId: UUID().uuidString, name: "フィルター掃除", kind: "掃除",
             intervalDays: 7, lastCompletedAt: nil, nextDueAt: "2026-10-17", sourceKind: "ユーザー設定",

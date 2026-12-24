@@ -2445,6 +2445,26 @@ struct FormalChannelSelection {
             calendarURL = url
         } catch { message = "予定を書き出せませんでした。記録と日付を確認してください。" }
     }
+    // The shared Auth session is still needed for enrollment and closure
+    // progress. Revoke only this app's cached household and derived views.
+    private func discardDeniedHousehold(expected: Int) async {
+        guard expected == generation else { return }
+        accountEmail = nil
+        var cleanupFailed = false
+        do { try snapshotStorage?.write(nil) } catch { cleanupFailed = true }
+        snapshotAccount = nil; household = nil; showingOfflineSnapshot = false; homeID = ""
+        if !clearTemporaryExports() { cleanupFailed = true }
+        clearFamily(); billingAccount = nil; purchaseAccount = nil; sandboxEntitlement = nil; billingRecoveryStatus = nil
+        purchases.stopObserving(); purchases.persist = nil
+        remindersEnabled = false
+        if !(await reminders.reset(clearPreference: true)) { cleanupFailed = true }
+        guard expected == generation else { return }
+        message = explicitEnrollmentConfigured
+            ? "このログインでは記録を表示できません。設定で「クラウド登録」または退会の状況を確認してください。"
+            : "このアカウントで記録を利用できません。ログイン状態を確認してください。"
+        if cleanupFailed { message = (message ?? "") + "端末の記録や通知を整理できませんでした。再度ログアウトしてください。" }
+    }
+
     func reload() async {
         guard !busy, let api, let session else { return }
         busy = true; message = nil
@@ -2468,21 +2488,15 @@ struct FormalChannelSelection {
             if !value.homes.contains(where: { $0.id == homeID }) { homeID = value.homes.first?.id ?? "" }
         } catch {
             if expected == generation {
-                let accessDenied = error as? CloudError == .authenticationRequired || error as? CloudError == .rejected(401) || error as? CloudError == .rejected(403)
-                var localCleanupFailed = false
+                let accessDenied = error as? HouseholdAPI.RecordAccessError == .closedOrUnregistered
+                    || error as? CloudError == .authenticationRequired
+                    || error as? CloudError == .rejected(401) || error as? CloudError == .rejected(403)
                 if accessDenied {
-                    accountEmail = nil
-                    do { try snapshotStorage?.write(nil) } catch { localCleanupFailed = true }
-                    snapshotAccount = nil; household = nil; showingOfflineSnapshot = false; homeID = ""
-                    if !clearTemporaryExports() { localCleanupFailed = true }
-                    clearFamily(); billingAccount = nil; purchaseAccount = nil; sandboxEntitlement = nil; billingRecoveryStatus = nil
-                    purchases.stopObserving(); purchases.persist = nil
-                    remindersEnabled = false
-                    await reminders.reset(clearPreference: true)
-                    guard expected == generation else { return }
-                } else if household != nil { showingOfflineSnapshot = true }
-                message = accessDenied ? "このアカウントで記録を利用できません。ログイン状態を確認してください。" : showingOfflineSnapshot ? "保存済みの記録を表示しています。最新の共有内容を確認するには通信を回復して再読み込みしてください。" : "記録を取得できませんでした。通信とログイン状態を確認してください。"
-                if localCleanupFailed { message = (message ?? "") + "端末内の保存記録を削除できませんでした。再度ログアウトしてください。" }
+                    await discardDeniedHousehold(expected: expected)
+                } else {
+                    if household != nil { showingOfflineSnapshot = true }
+                    message = showingOfflineSnapshot ? "保存済みの記録を表示しています。最新の共有内容を確認するには通信を回復して再読み込みしてください。" : "記録を取得できませんでした。通信とログイン状態を確認してください。"
+                }
             }
         }
         if expected == generation {
@@ -2509,6 +2523,8 @@ struct FormalChannelSelection {
             let notificationState = (try? await reconcileReminders(data: fresh, credentials: credentials)) ?? false
             guard expected == generation else { return }
             remindersEnabled = notificationState
+        } catch HouseholdAPI.RecordAccessError.closedOrUnregistered {
+            await discardDeniedHousehold(expected: expected)
         } catch {
             if expected == generation { message = "保存結果を確認できません。再読み込みして履歴を確認してください。" }
         }
@@ -2555,6 +2571,10 @@ struct FormalChannelSelection {
             remindersEnabled = notificationState
             busy = false
             return true
+        } catch HouseholdAPI.RecordAccessError.closedOrUnregistered {
+            await discardDeniedHousehold(expected: expected)
+            if expected == generation { busy = false }
+            return false
         } catch HouseholdAPI.TaskEditError.changed {
             if expected == generation {
                 message = "編集中にお手入れの内容が変わったため保存しませんでした。編集を閉じて、再読み込みしてからやり直してください。"

@@ -61,6 +61,11 @@ end;$$;
 create or replace function public.complete_maintenance(task_id uuid) returns void
 language plpgsql security invoker set search_path='' as $$
 begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
  -- The authorized helper locks and rechecks the row. An invoker-side
  -- FOR UPDATE would require retaining direct PATCH permission.
  perform 1 from public.maintenance_tasks where id=task_id;
@@ -112,6 +117,11 @@ end;$$;
 create function public.edit_maintenance_task(original jsonb, proposed jsonb) returns uuid
 language plpgsql security invoker set search_path='' as $$
 begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
  if not exists(select 1 from public.maintenance_tasks where id=(original->>'id')::uuid)
  then raise exception 'Task unavailable';end if;
  return maintenance_private.edit_care_task(original,proposed);
@@ -169,6 +179,11 @@ end;$$;
 create function public.undo_maintenance_completion(history_id uuid) returns void
 language plpgsql security invoker set search_path='' as $$
 begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
  if not exists(select 1 from public.maintenance_history where id=history_id) then raise exception 'Undo unavailable';end if;
  perform maintenance_private.reverse_care(history_id);
 end;$$;
@@ -202,6 +217,11 @@ create policy guard_live_history_change on public.maintenance_history as restric
  with check (id not in (select entry from maintenance_private.care_activity()));
 create or replace function public.load_household() returns jsonb language plpgsql security invoker set search_path = '' as $$
 begin
+ -- Report a closed or unbound app session before RLS can turn it into
+ -- a missing record. PostgREST returns 403 to authenticated clients.
+ if maintenance_private.maintenance_account_is_open() is not true then
+  raise insufficient_privilege using message='App account closed';
+ end if;
   if auth.uid() is null then raise exception 'Authentication required'; end if;
   -- Serializes first-load retries; owned home creation no longer relies on a unique owner.
   perform pg_advisory_xact_lock(hashtext(auth.uid()::text));
