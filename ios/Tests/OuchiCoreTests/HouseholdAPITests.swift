@@ -4,6 +4,34 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
+    func testManualTermsAreModelSpecificAndSeparateFromPDF() {
+        let sharp = "https://jp.sharp/support/air_purifier/doc/kirx75.pdf"
+        let panasonic = "https://panasonic.jp/content/dam/panasonic/jp/ja/pim-assets/support/manual/000/001/F-VXF45.pdf"
+        XCTAssertEqual(ManualLookup.termsURL(model: "ｋｉーｒｘ７５", manualURL: sharp + "#page=20")?.absoluteString,
+                       "https://cs.sharp.co.jp/select/download?productId=KI-RX75")
+        XCTAssertEqual(ManualLookup.termsURL(model: "f-vxf45", manualURL: panasonic)?.absoluteString,
+                       "https://panasonic.jp/airrich/products/F-VXF45/support.html")
+        XCTAssertEqual(ManualLookup.termsURL(model: "F-VXF45", manualURL: panasonic.replacingOccurrences(of: "45.", with: "45%201."))?.host, "panasonic.jp")
+        for invalid in ["", "KI-RX75&other=1", "KI-RX75?", "https://example.org", "name@example.org"] {
+            XCTAssertNil(ManualLookup.termsURL(model: invalid, manualURL: sharp))
+        }
+        for url in [sharp+"?email=private", sharp.replacingOccurrences(of: "jp.sharp", with: "example.org"),
+                    panasonic.replacingOccurrences(of: "F-VXF45", with: "F%252FVXF45")] {
+            XCTAssertNil(ManualLookup.termsURL(model: "KI-RX75", manualURL: url))
+        }
+    }
+
+    func testManualCannotApplyToUnrelatedAppliance() {
+        for (maker, alias) in [("Panasonic", "パナソニック"), ("SHARP", "ｼｬｰﾌﾟ")] {
+            let manual = ManualInspection(maker: maker, name: "空気清浄機", pageCount: 20, manualUrl: "", suggestions: [])
+            XCTAssertTrue(manual.applies(toMaker: maker.lowercased(), category: "air-purifier"))
+            XCTAssertTrue(manual.applies(toMaker: alias, category: "air-purifier"))
+            XCTAssertFalse(manual.applies(toMaker: maker, category: "washer"))
+            XCTAssertFalse(manual.applies(toMaker: "別のメーカー", category: "air-purifier"))
+            XCTAssertFalse(manual.applies(toMaker: "", category: "air-purifier"))
+        }
+    }
+
     func testProductionTipsRequireSeparateConsentAndNeverUnlockPremium() throws {
         func rights(_ tips: Bool?, plans: Bool = false, account: String = UUID().uuidString) throws -> VerifiedEntitlement {
             var payload: [String: Any] = ["plan": "free", "environment": "Production",

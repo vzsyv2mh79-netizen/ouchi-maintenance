@@ -152,6 +152,53 @@ final class LargeTextInteractionTests: XCTestCase {
         app.terminate()
     }
 
+    func testChangingModelRevokesManualConsent() {
+        let app = launch(tab: 2, releaseLayout: true)
+        // The Japanese keyboard covers the normal tab-view swipe origin.
+        // Scroll inside the sheet above the keyboard, including after refocus.
+        func scrollTo(_ item: XCUIElement, back: Bool = false) {
+            for _ in 0..<10 {
+                let limit = visibleKeyboard(in: app)?.frame.minY ?? app.frame.maxY - 16
+                if item.exists, item.isHittable, item.frame.minY > app.navigationBars.firstMatch.frame.maxY,
+                   item.frame.maxY < limit { return }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: back ? 0.29 : 0.54))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: back ? 0.54 : 0.29))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            capture(app, name: "manual-field-unreachable")
+            XCTFail("Could not reach \(item)")
+        }
+        let add = app.buttons["製品を追加"]
+        XCTAssertTrue(add.waitForExistence(timeout: 12))
+        add.tap()
+        let model = app.textFields["品番"]
+        XCTAssertTrue(model.waitForExistence(timeout: 10))
+        model.tap()
+        model.typeText("KI-RX75")
+        XCTAssertEqual(model.value as? String, "KI-RX75")
+        let pdf = app.textFields["manual.pdf"]
+        scrollTo(pdf)
+        pdf.tap()
+        pdf.typeText("https://jp.sharp/support/air_purifier/doc/kirx75.pdf")
+        let consent = app.switches["manual.consent"].firstMatch
+        let submit = app.buttons["説明書から候補を読み取る"]
+        scrollTo(consent)
+        XCTAssertEqual(consent.value as? String, "0")
+        consent.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        XCTAssertEqual(consent.value as? String, "1")
+        scrollTo(submit)
+        XCTAssertTrue(submit.isEnabled)
+        // Do not send a request. Change the model on the same screen.
+        scrollTo(model, back: true)
+        model.tap()
+        model.typeText("X")
+        XCTAssertNotEqual(model.value as? String, "KI-RX75")
+        scrollTo(consent)
+        XCTAssertEqual(consent.value as? String, "0")
+        scrollTo(submit)
+        XCTAssertFalse(submit.isEnabled)
+    }
+
     func testProductEditorKeyboardAndCancel() {
         // Match the shipping header; the extra sample banner changes the
         // available keyboard/form viewport and is not part of the release UI.

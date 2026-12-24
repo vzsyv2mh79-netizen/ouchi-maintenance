@@ -10,10 +10,32 @@ export function manualMaker(url:string) {
   const host=new URL(url).hostname;
   if(host==='panasonic.jp')return 'Panasonic';if(host==='jp.sharp')return 'SHARP';throw new Error('Unsupported maker');
 }
+// The consent page must be derived from the same validated PDF and model.
+// Never navigate to the supplied PDF just to read a manufacturer's terms.
+export function manualTermsUrl(model: string, input: string) {
+  if (!/^[A-Z0-9][A-Z0-9-]{1,79}$/.test(model)) return;
+  let maker: string;
+  try { maker = manualMaker(officialManualUrl(input)); } catch { return; }
+  if (maker === "SHARP") return "https://cs.sharp.co.jp/select/download?productId=" + encodeURIComponent(model);
+  return /^F-[PV][A-Z0-9]{2,7}$/.test(model)
+    ? "https://panasonic.jp/airrich/products/" + model + "/support.html"
+    : "https://panasonic.jp/support/manual.html";
+}
+
+export function matchesManualPage(documentUrl: string, sourceUrl: string, pageCount: number) {
+  if (!Number.isInteger(pageCount) || pageCount < 1 || pageCount > 100) return false;
+  try {
+    const page = new URL(sourceUrl).hash.match(/^#page=([1-9][0-9]{0,2})$/);
+    return !!page && Number(page[1]) <= pageCount && officialManualUrl(sourceUrl) === documentUrl;
+  } catch { return false; }
+}
+
 export function hasExactModel(cover: string, model: string) {
   const text=cover.normalize('NFKC').toUpperCase().replace(/[‐‑‒–—−ー]/g,'-');
   const escaped=model.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  return new RegExp(`(?:^|[^A-Z0-9-])${escaped}(?=$|[^A-Z0-9-])`).test(text);
+  // A parenthesized color code is part of the model even when the PDF
+  // inserts horizontal spaces. Separate printed lines may list other models.
+  return new RegExp(`(?:^|[^A-Z0-9-])${escaped}(?![A-Z0-9-]|[ \\t]*\\([A-Z0-9]\\))`).test(text);
 }
 const parts=['本体・後ろパネル','センサー部','加湿フィルター・トレー'];
 const panasonicParts=['本体・フロントパネル','プレフィルター','集じんフィルター','脱臭フィルター','タンク','トレー','イオン除菌ユニット(防カビ剤入り)','加湿フィルターセット','高感度ハウスダストセンサー'];
