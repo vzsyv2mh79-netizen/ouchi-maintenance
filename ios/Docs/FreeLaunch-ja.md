@@ -63,3 +63,12 @@ python3 scripts/test-free-care.py --postgres-bin /path/to/postgres/bin \
 一時DBと架空の2人のログインで、SwiftとWebの処理をHTTP経由で照合する。ローカルの中継処理で登録確定後の応答を503に差し替え、登録を重ねずに状態確認で復帰できることを調べる。家族間の編集競合、完了と取り消し、応答消失後の再試行、退会後のアクセス拒否と共有認証の存続も確認する。退会の処理はテスト内で一時DBの関数を呼ぶ。実際の運営環境、Vercel、共有Supabase、iPhoneの画面操作はこの試験の対象外。
 
 退会などでアプリの登録が無効な場合、候補SQLは権限エラー（42501）を返す。旧版の登録終了エラー（P0001）でも古い記録を表示しない。単なる通信断と区別し、復旧画面から記録を削除する操作は提供しない。
+
+### 初回掲載文の確認
+
+日本向け1.0の[掲載文と審査メモ](../../docs/APP_STORE_METADATA_JA_DRAFT.json)を編集し、[確認画面](../../docs/APP_STORE_LISTING_PREVIEW.html)を再生成する。以前の検証資料に含まれる掲載案は転記しない。
+[Appleの掲載条件](https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information/)に合わせ、キーワードは各3文字以上、全体で100バイト以内とする。審査メモは4,000バイト以内とし、認証情報は含めない。
+
+1. リポジトリのルートで `python3 ios/scripts/verify-listing-draft.py` を実行し、出力の `measurements` を原稿の `fieldValidation` に反映する。
+2. `python3 ios/scripts/render-listing-preview.py` で確認画面を更新する。公開文と審査メモをそれぞれ実機で照合する。
+3. `python3 ios/scripts/verify-listing-draft.py --require-owner-fields` で運営者情報とURLの入力を確認する。ページの公開、実際のデータの扱い、審査アカウントの動作は別途確認する。
