@@ -1219,8 +1219,8 @@ private struct HomeDashboard: View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 List {
-                    HomePicker()
                     if let data = store.household {
+                        HomePicker()
                         let overview = data.overview(home: store.homeID, now: context.date)
                         Section(overview.today) {
                             LabeledContent("期限を過ぎたお手入れ", value: "\(overview.overdue)件")
@@ -1243,6 +1243,22 @@ private struct HomeDashboard: View {
                                 }
                             }
                         }
+                    } else if store.explicitEnrollmentConfigured {
+                        Section("クラウドの記録を開く") {
+                            Text("初めての方も、Web版をお使いの方も、まずこのログインの登録状態を確認してください。")
+                            NavigationLink {
+                                ExplicitEnrollmentView()
+                            } label: {
+                                Label("クラウド登録の確認へ", systemImage: "person.crop.circle.badge.checkmark")
+                            }.accessibilityIdentifier("home.enrollment")
+                            if store.closureProgressConfigured {
+                                NavigationLink("保存した退会依頼の状況") { SavedClosureProgressSettingsView() }
+                            }
+                        }.disabled(store.busy)
+                    } else if store.busy {
+                        ProgressView("記録を確認しています")
+                    } else {
+                        Text("記録を読み込めません。通信とログイン状態を確認し、再読み込みしてください。")
                     }
                 }.refreshable { await store.reload() }
             }.navigationTitle("おうちメンテ").modifier(AdaptiveNavigationTitle())

@@ -1580,7 +1580,8 @@ struct FormalChannelSelection {
         let review = Bundle.main.infoDictionary?["OUCHI_SANDBOX_REVIEW_SERVER"] as? Bool == true
         let raw = Bundle.main.infoDictionary?["OUCHI_RELEASE_PURCHASE_ENVIRONMENT"] as? String
         let environment = raw.flatMap(BillingEnvironment.init(rawValue:)) ?? .production
-        return AccountEnrollmentAPI(server: review ? .sandboxReview : .production, environment: environment)
+        return AccountEnrollmentAPI(server: review ? .sandboxReview : .production, environment: environment,
+                                    isolatedDevelopment: isolatedDevelopmentEnabled)
     }
     private func configuredBillingAPI(environment: BillingEnvironment = .sandbox,
                                       isolatedDevelopment: Bool = false) -> BillingAPI {
