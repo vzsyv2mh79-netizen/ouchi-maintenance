@@ -14,6 +14,26 @@ create index care_actions_task on maintenance_private.care_actions(task_id) wher
 alter table maintenance_private.care_actions enable row level security;
 revoke all on maintenance_private.care_actions from public, anon, authenticated, service_role;
 
+-- The erasure worker has no direct read/write access to this private table.
+-- A partial restore can reintroduce an attribution after the normal cascade.
+-- Stop the checkpoint atomically. Never guess which registration owns an
+-- unscoped, stale actor ID or silently delete the family's history.
+create function maintenance_private.guard_care_erasure() returns trigger
+language plpgsql security definer set search_path='' as $$
+begin
+ -- Keep retries, deferral and failure reporting available even if a
+ -- restored job already had records_erased set before the inconsistency.
+ if tg_op='UPDATE' and old.records_erased and new.state<>'complete' then return new;end if;
+ if (new.records_erased or new.state='complete') and exists(
+  select 1 from maintenance_private.care_actions a where a.actor=new.user_id
+ ) then raise exception 'Care attribution remains';end if;
+ return new;
+end;$$;
+revoke all on function maintenance_private.guard_care_erasure() from public,anon,authenticated,service_role;
+create trigger care_erasure_check before insert or update of records_erased,state
+ on maintenance_private.account_deletion_requests
+ for each row execute function maintenance_private.guard_care_erasure();
+
 -- The caller can never supply a display name, actor, old dates or timestamp.
 -- Only a new row from the live completion operation gets a receipt.
 create function maintenance_private.record_care(target uuid) returns void

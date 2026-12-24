@@ -17,7 +17,7 @@ def run(*args, **kwargs):
 
 
 # The Node test also refuses any non-fixture host. Never inherit a PG connection URL.
-with tempfile.TemporaryDirectory(dir='/private/tmp', prefix='free-care-') as socket:
+def rehearse(socket, *scenario):
     data = Path(socket) / 'data'
     run(binary / 'initdb', '-D', data, '-U', 'ouchi_fixture',
         '--auth-local=trust', '--auth-host=reject', '--no-locale', '-E', 'UTF8',
@@ -25,7 +25,13 @@ with tempfile.TemporaryDirectory(dir='/private/tmp', prefix='free-care-') as soc
     options = shlex.join(['-k', socket, '-p', '5432', '-c', 'listen_addresses=', '-c', 'max_connections=12'])
     run(binary / 'pg_ctl', '-D', data, '-l', socket + '/log', '-o', options, '-w', 'start')
     try:
-        run('node', 'tests/free-concurrent.native.mjs',
+        run('node', 'tests/free-concurrent.native.mjs', *scenario,
             env={'PATH': os.environ['PATH'], 'FREE_TEST_SOCKET': socket})
     finally:
         run(binary / 'pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop')
+
+
+# Both tests require the original schema and create cluster-wide fixture roles.
+for args in [(), ('retirement',)]:
+    with tempfile.TemporaryDirectory(dir='/private/tmp', prefix='free-care-') as directory:
+        rehearse(directory, *args)

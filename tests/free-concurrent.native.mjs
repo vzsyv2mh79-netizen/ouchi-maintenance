@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import pg from 'pg';
 import {seedHomeHandoffFullSchemaFixture} from './fixtures/home-handoff-full-schema.mjs';
-import {owner,recipient,os,rs,request} from './fixtures/home-handoff-identifiers.mjs';
+import {prepareCareRetirement} from './fixtures/free-care-retirement.mjs';
+import {owner,recipient,os,rs,re,request} from './fixtures/home-handoff-identifiers.mjs';
 const host=process.env.FREE_TEST_SOCKET;
 assert.match(host,/^\/private\/tmp\/free-care-[A-Za-z0-9_-]+$/);
 async function connection(){
@@ -36,6 +37,36 @@ try {
  const read=async c=>(await c.query('select public.load_household() as d')).rows[0].d;
  const finish=c=>c.query('select public.complete_maintenance($1)',[request]);
  const undo=(c,id)=>c.query('select public.undo_maintenance_completion($1)',[id]);
+ if(process.argv[2]==='retirement'){
+  const remaining=a, leaving=b, late=await connection();
+  try{
+   await login(late,recipient,rs);
+   await finish(leaving);
+   const previousFamily=await read(remaining);
+   const liveEntry=previousFamily.history[0];
+   assert.equal(liveEntry.activity.person,'Synthetic member');
+   let pending;
+   const retirement=await prepareCareRetirement(db,recipient,rs,re,{beforeRetirementCommit:async()=>{
+    // Attach handlers immediately. Both statements must be behind the
+    // operator's actual transaction rather than an artificial sleep.
+    pending=Promise.allSettled([undo(leaving,liveEntry.id),finish(late)]);
+    await Promise.all([waitForLock(leaving),waitForLock(late)]);
+   }});
+   const result=await retirement.execute();
+   assert.equal(result.state,'retirement_queued');
+   assert.equal(result.accountErasureConfirmed,false);
+   const outcomes=await pending;
+   assert.equal(outcomes.length,2);
+   for(const outcome of outcomes){
+    assert.equal(outcome.status,'rejected');
+    assert.match(outcome.reason.message,/Undo unavailable|Task unavailable|App account closed/);
+   }
+   assert.deepEqual((await db.query('select actor from maintenance_private.care_actions')).rows,[]);
+   delete liveEntry.activity;
+   assert.deepEqual(await read(remaining),previousFamily);
+   console.log('PASS reviewed retirement fences waiting completion and undo, removes only attribution, retains schedule');
+  }finally{await late.end()}
+ }else{
  const before=await read(a);
  await a.exec('begin');await finish(a);
  const competing=finish(b);
@@ -97,4 +128,5 @@ try {
  assert.deepEqual((await read(b)).tasks,older.tasks);
  assert.deepEqual((await read(b)).history,older.history);
  console.log('PASS legacy API rollback retains history, task state, receipts and direct-write protection');
+ }
 }finally{await Promise.all([a.end(),b.end(),db.end()])}
