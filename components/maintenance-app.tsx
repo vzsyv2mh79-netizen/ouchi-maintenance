@@ -21,7 +21,7 @@ import { addDays, daysUntil, dueLabel, formatLong, formatShort, today } from "@/
 import { createSeedData } from "@/lib/seed";
 import { getSupabase } from "@/lib/supabase";
 import { loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
-import { CloudAccount } from "./cloud-account";
+import { CloudAccount, sharedHomeProtected } from "./cloud-account";
 import { ManualLookupControls } from "./manual-lookup-controls";
 import { HomeControls } from "./home-controls";
 import { selectHome } from "@/lib/homes";
@@ -43,7 +43,7 @@ const navItems = [
   { id: "settings", label: "設定", icon: Settings },
 ] as const;
 
-export function MaintenanceApp() {
+export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
   const [data, setData] = useState<AppData>(() => ({ homes: [{ id: "home-1", name: "わが家", kind: "home" }], products: [], tasks: [], history: [] }));
   const [homeId, setHomeId] = useState("");
   const [ready, setReady] = useState(false);
@@ -164,6 +164,9 @@ export function MaintenanceApp() {
         if (cloudUser && cause && typeof cause === 'object' && 'code' in cause && cause.code === '23503') {
           setToast("関連する記録があるため削除できません。製品の「写真・保証書」で、保存済み・家族共有・削除確認待ちのファイルを先に確認してください。"); return;
         }
+        if (cloudUser && sharedHomeProtected(cause)) {
+          setToast("家族が参加中のため、この住まいは削除できません。"); return;
+        }
         if (cause instanceof Error && cause.message === "このバックアップはすでに復元されています。") {
           setToast(cause.message); return;
         }
@@ -210,7 +213,7 @@ export function MaintenanceApp() {
     void commitChange({ ...data, homes: data.homes.map(h => h.id === currentHome.id ? { ...h, name, kind } : h) }, () => updateHome(currentHome.id, name, kind), "住まいを更新しました");
   };
   const deleteHome = () => {
-    if (data.homes.length < 2 || !window.confirm(`「${currentHome.name}」の製品・お手入れ・履歴をすべて削除しますか？共有している家族の記録も削除されます。`)) return;
+    if (data.homes.length < 2 || !window.confirm(`「${currentHome.name}」の製品・お手入れ・履歴をすべて削除しますか？${cloudUser ? "家族が参加中の住まいは削除できません。" : ""}元に戻せません。`)) return;
     const ids = new Set(view.products.map(p => p.id));
     void commitChange({ ...data, homes: data.homes.filter(h => h.id !== currentHome.id), products: data.products.filter(p => !ids.has(p.id)), tasks: data.tasks.filter(t => !ids.has(t.productId)), history: data.history.filter(h => !ids.has(h.productId)) }, () => removeHome(currentHome.id), "住まいを削除しました");
   };
@@ -223,9 +226,9 @@ export function MaintenanceApp() {
       if (window.confirm("この完了を取り消し、家族の予定も元に戻しますか？完了から10分以内で、その後に変更がない場合に限ります。"))
         void commitChange(data, () => undoCompletion(id), "完了を取り消しました");
     } : undefined} />
-    : <SettingsPage account={cloudUser} key={cloudUser ?? "local"} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
+    : <SettingsPage showPolicies={showPolicies} account={cloudUser} key={cloudUser ?? "local"} homeControls={<HomeControls home={currentHome} cloud={!!cloudUser} busy={busy} canDelete={data.homes.length > 1} onCreate={addHome} onUpdate={renameHome} onDelete={deleteHome} onRefresh={async () => { await commitChange(data, async () => {}, "記録を更新しました"); }} />} backupData={data} onImport={(local) => { void commitChange(data, () => importLocalData(local, currentHome.id), "端末の記録をクラウドに追加しました"); }} onRestore={(restored) => { void commitChange(restored, () => restoreCloudBackup(restored), "バックアップを復元しました"); }} cloud={!!cloudUser} busy={busy} data={view} onReset={() => { if (window.confirm("現在の製品・履歴をすべて消してデモデータに戻しますか？")) { void commitChange(createSeedData(), async () => {}, "デモデータを復元しました");  } }} onClear={() => { if (window.confirm("現在の製品・履歴をすべて消して、空の状態から始めますか？")) { void commitChange({ ...data, products: [], tasks: [], history: [] }, async () => {}, "空の状態にしました");  } }} />;
 
-  if (!ready || loadError) return <div className="page narrow"><h1>おうちメンテ</h1><p role="status">{loadError ? "記録を読み込めませんでした。通信状態を確認して再読み込みしてください。" : "記録を読み込み中…"}</p>{loadError && <><button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button><CloudAccount disabled={busy} /></>}</div>;
+  if (!ready || loadError) return <div className="page narrow"><h1>おうちメンテ</h1><p role="status">{loadError ? "記録を読み込めませんでした。通信状態を確認して再読み込みしてください。" : "記録を読み込み中…"}</p>{loadError && <><button className="primary-button" onClick={() => window.location.reload()}>再読み込み</button><CloudAccount disabled={busy} showPolicies={showPolicies} /></>}</div>;
   return (
     <div className="app-shell" inert={busy}>
       <Sidebar cloud={!!cloudUser} active={tab} onChange={(next) => { setTab(next); setSelectedProduct(null); }} />
@@ -341,8 +344,8 @@ function HistoryPage({ data, onOpenProduct, onUndo }: { data: AppData; onOpenPro
     })}</div>
   </div>;
 }
-function SettingsPage({ account, homeControls, backupData, data, onReset, onClear, cloud, busy, onRestore, onImport }: { account: string | null; homeControls: ReactNode; backupData: AppData; onImport: (data: AppData) => void; onRestore: (data: AppData) => void; cloud: boolean; busy: boolean; data: AppData; onReset: () => void; onClear: () => void }) {
-  return <div className="page narrow"><PageHeading title="設定" subtitle="おうちメンテの使い方を整えます。" /><ThemeControls /><BillingControls />{cloud && account && <><NotificationChannelControls key={"notification-channel:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReminderSettingsControls key={"notifications:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReportControls key={account + ":" + data.homes[0].id} account={account} home={data.homes[0].id} disabled={busy} /></>}{homeControls}<div className="settings-group"><h2>おうち</h2><p>{data.homes[0].name} ・ 製品 {data.products.length}件</p></div><div className="settings-group"><h2>データ管理</h2><p><Archive size={16} /> {cloud ? "記録はアカウント専用のクラウドに保存されます。別の端末はログイン・再読み込みすると最新の記録を確認できます。" : "記録はこの端末のブラウザ内に保存されます。機種変更や別のブラウザには自動で引き継がれません。ブラウザのデータ削除・プライベートブラウズの終了で失われるため、定期的にバックアップを保存してください。別のタブで記録が更新されると最新の内容を表示します。編集中のフォームは閉じるため、改めて内容を確認してください。"}</p></div><InstallControls /><PushControls cloud={cloud} /><CalendarControls data={data} />{cloud && data.homes[0].role === "owner" && <CloudImportControls busy={busy} onImport={onImport} />}<BackupControls data={backupData} cloud={cloud} busy={busy} onRestore={onRestore} /><CloudAccount disabled={busy} />{!cloud && <><button className="reset-button" onClick={onClear}>空の状態から始める</button><button className="reset-button" onClick={onReset}>デモデータを復元</button></>}<p><Link href="/about">おうちメンテについて・使い方</Link></p><p className="version">おうちメンテ v0.1.0 ・ MVP</p></div>;
+function SettingsPage({ showPolicies, account, homeControls, backupData, data, onReset, onClear, cloud, busy, onRestore, onImport }: { showPolicies: boolean; account: string | null; homeControls: ReactNode; backupData: AppData; onImport: (data: AppData) => void; onRestore: (data: AppData) => void; cloud: boolean; busy: boolean; data: AppData; onReset: () => void; onClear: () => void }) {
+  return <div className="page narrow"><PageHeading title="設定" subtitle="おうちメンテの使い方を整えます。" /><ThemeControls /><BillingControls />{cloud && account && <><NotificationChannelControls key={"notification-channel:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReminderSettingsControls key={"notifications:" + account + ":" + data.homes[0].id} account={account} disabled={busy} /><ReportControls key={account + ":" + data.homes[0].id} account={account} home={data.homes[0].id} disabled={busy} /></>}{homeControls}<div className="settings-group"><h2>おうち</h2><p>{data.homes[0].name} ・ 製品 {data.products.length}件</p></div><div className="settings-group"><h2>データ管理</h2><p><Archive size={16} /> {cloud ? "記録はアカウント専用のクラウドに保存されます。別の端末はログイン・再読み込みすると最新の記録を確認できます。" : "記録はこの端末のブラウザ内に保存されます。機種変更や別のブラウザには自動で引き継がれません。ブラウザのデータ削除・プライベートブラウズの終了で失われるため、定期的にバックアップを保存してください。別のタブで記録が更新されると最新の内容を表示します。編集中のフォームは閉じるため、改めて内容を確認してください。"}</p></div><InstallControls /><PushControls cloud={cloud} /><CalendarControls data={data} />{cloud && data.homes[0].role === "owner" && <CloudImportControls busy={busy} onImport={onImport} />}<BackupControls data={backupData} cloud={cloud} busy={busy} onRestore={onRestore} /><CloudAccount disabled={busy} showPolicies={showPolicies} />{!cloud && <><button className="reset-button" onClick={onClear}>空の状態から始める</button><button className="reset-button" onClick={onReset}>デモデータを復元</button></>}<p><Link href="/about">おうちメンテについて・使い方</Link></p><p className="version">おうちメンテ v0.1.0 ・ MVP</p></div>;
 }
 function PageHeading({ title, subtitle }: { title: string; subtitle: string }) { return <div className="page-heading"><h1>{title}</h1><p>{subtitle}</p></div>; }
 

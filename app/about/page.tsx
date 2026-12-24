@@ -1,3 +1,4 @@
+import { visible } from '../_policies/visibility';
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Check, House, CalendarDays, ClipboardCheck, ShieldCheck } from "lucide-react";
@@ -24,6 +25,6 @@ export default function AboutPage() {
       <section className={styles.storage}><ShieldCheck size={28} /><h2>記録の保存について</h2><p>端末内の記録は、使っているブラウザに保存されます。ブラウザのデータを消すと記録も消えるため、設定から定期的にバックアップを保存してください。</p><p>{cloudReady ? "クラウド保存にログインすると、同じアカウントの端末で記録を確認できます。端末内の記録を引き継ぐときは、設定の移行機能を使ってください。" : "クラウド保存と家族共有は準備中です。現在は端末内の保存をご利用ください。"}</p></section>
       <section className={styles.faq}><h2>使う前に知っておきたいこと</h2><details><summary>品番を入力すれば、どの製品でも自動設定できますか？</summary><p>現在はSHARP・Panasonicの空気清浄機を公式情報から照合します。説明書に明記された周期だけを候補にし、根拠ページを確認して登録します。説明書を読む前には、メーカーの利用条件の確認が必要です。未対応の製品や読み取れない項目は手入力できます。一般的な目安と製品の公式情報は区別して表示します。</p></details><details><summary>予定の日に通知は届きますか？</summary><p>クラウド保存と通知の送信準備が整うと、設定で有効にした端末へ毎朝9時ごろ、期限が来たお手入れの件数を通知します。端末の設定や通信状況により届かない・遅れる場合があります。設定から予定をカレンダー用ファイルとして書き出せます。カレンダーに取り込んだ後、アプリ側の予定変更は自動反映されません。</p></details><details><summary>ホーム画面に追加して使えますか？</summary><p>SafariやChromeのメニューからホーム画面に追加できます。手順はアプリの設定で確認できます。オフラインでのクラウド更新には対応していません。</p></details></section>
       <section className={styles.bottom}><h2>ひとつの家電から、始めてみよう。</h2><Link href="/" className={styles.cta}>アプリを開く</Link></section>
-    </main><footer className={styles.footer}>おうちメンテ · 住まいと家電のお手入れを、ひとつに。</footer>
+    </main><footer className={styles.footer}>おうちメンテ · 住まいと家電のお手入れを、ひとつに。{visible && <p><Link href="/terms">利用規約</Link>　<Link href="/privacy">プライバシーポリシー</Link></p>}</footer>
   </div>;
 }

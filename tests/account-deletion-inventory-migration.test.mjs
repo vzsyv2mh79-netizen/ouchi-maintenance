@@ -12,7 +12,6 @@ test('deletion captures uploader and owned-home object paths before erasing reco
  const rows=(await db.query('select user_id,app_epoch_id,state from maintenance_private.account_deletion_requests')).rows;assert.deepEqual(rows,[{user_id:user,app_epoch_id:epoch,state:'pending'}]);
  const claim=async()=>(await db.query('select public.claim_maintenance_account_deletion() as value')).rows[0].value;
  const current=async j=>(await db.query('select public.maintenance_deletion_lease_is_current($1,$2,$3,$4) as value',[j.requestID,j.userID,j.epochID,j.leaseToken])).rows[0].value;
- const defer=async j=>(await db.query('select public.defer_maintenance_account_deletion($1,$2,$3,$4) as value',[j.requestID,j.userID,j.epochID,j.leaseToken])).rows[0].value;
  const first=await claim();assert.equal(first.requestID,id);assert.equal(first.epochID,epoch);assert.equal(await current(first),true);assert.equal(await claim(),null);assert.equal(await request(),id);
  const attachment='55555555-5555-4555-8555-555555555555',otherAttachment='66666666-6666-4666-8666-666666666666',home='77777777-7777-4777-8777-777777777777',product='88888888-8888-4888-8888-888888888888';
  await db.exec('reset role');await db.query('insert into public.homes values($1,$2)',[home,user]);await db.query('insert into public.products values($1,$2)',[product,home]);await db.exec('set role service_role');
