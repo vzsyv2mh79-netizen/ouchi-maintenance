@@ -18,7 +18,11 @@ struct ReleaseTipPurchaseSection: View {
             if store.currentPurchaseEnvironment == .sandbox {
                 Text("購入のテスト環境です。実際の請求はありません。")
             }
-            if store.busy && tips.isEmpty {
+            if purchases.checkingTips {
+                Text("前のチップの処理が終わるまでお待ちください。")
+            } else if purchases.needsRetry && store.tipsOnlyConfigured {
+                Text("再購入せずに、下の「未完了の取引を再確認」を押してください。")
+            } else if store.busy && tips.isEmpty {
                 Text("ストアの価格を確認しています。")
             } else if !available {
                 Text("現在は応援を受け付けていません。通信と購入状況をご確認ください。")
@@ -32,7 +36,7 @@ struct ReleaseTipPurchaseSection: View {
             Button("ストアの価格を再取得") { Task { await store.loadReleasePurchaseProducts() } }
                 .disabled(store.busy || !available)
         }
-        .confirmationDialog("開発を応援する", isPresented: $confirming, titleVisibility: .visible) {
+        .alert("開発を応援する", isPresented: $confirming) {
             if let product = selected {
                 Button("\(product.displayPrice)の一回払いで応援する") {
                     selected = nil

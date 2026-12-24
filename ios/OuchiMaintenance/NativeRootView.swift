@@ -1469,9 +1469,9 @@ private struct SandboxReminderSettingsView: View {
 private struct TipSupportView: View {
     @EnvironmentObject private var store: NativeStore
     @State private var checked = false
-    private func refresh() async {
+    private func refresh(reconcileRefunds: Bool = false) async {
         checked = false
-        await store.loadReleasePurchaseState()
+        await store.loadReleasePurchaseState(reconcileRefunds: reconcileRefunds)
         guard !Task.isCancelled else { return }
         await store.loadReleasePurchaseProducts()
         if !Task.isCancelled { checked = true }
@@ -1481,14 +1481,9 @@ private struct TipSupportView: View {
         Form {
             ReleaseTipPurchaseSection(purchases: store.releasePurchases)
             Section("購入後に通信が途切れたら") {
-                Text("処理済みのチップは復元の対象外です。購入が保留中のときは承認をお待ちください。結果が不明なときは、再購入せずに未完了の取引を確認してください。")
-                Button("未完了の取引を再確認") { Task { await refresh() } }.disabled(store.busy)
-                if !checked { ProgressView("確認中") }
-                else if !store.busy && (store.releaseEntitlement == nil || store.releasePurchases.needsRetry) {
-                    Text("確認できませんでした。通信とログイン状態を確認してから、再度お試しください。").font(.caption)
-                } else if !store.busy {
-                    Text("未完了の取引の照会が終わりました。").font(.caption)
-                }
+                Text("処理済みのチップは復元の対象外です。購入が保留中のときは承認をお待ちください。結果が不明なときは、再購入せずに未完了の取引を確認してください。再確認では返金されたチップも照合します。")
+                Button("未完了の取引を再確認") { Task { await refresh(reconcileRefunds: true) } }.disabled(store.busy)
+                TipCheckStatus(purchases: store.releasePurchases, checked: checked)
             }
             if let links = store.releasePurchaseDisclosureLinks {
                 Section("規約と問い合わせ") {
@@ -1500,6 +1495,24 @@ private struct TipSupportView: View {
         }
         .navigationTitle("開発を応援する").modifier(AdaptiveNavigationTitle())
         .task { await refresh() }
+    }
+}
+
+// Observe the manager itself: a StoreKit update can arrive while this form is open.
+private struct TipCheckStatus: View {
+    @EnvironmentObject private var store: NativeStore
+    @ObservedObject var purchases: PurchaseManager
+    let checked: Bool
+    var body: some View {
+        if !checked || purchases.checkingTips {
+            ProgressView("確認中")
+        } else if !store.busy {
+            if purchases.needsRetry || store.releaseEntitlement == nil {
+                Text("確認できませんでした。通信とログイン状態を確認してから、再度お試しください。").font(.caption)
+            } else if !purchases.tipCheckoutBlocked {
+                Text("未完了の取引の照会が終わりました。").font(.caption)
+            }
+        }
     }
 }
 
@@ -1657,7 +1670,11 @@ private struct ReleaseTipPurchaseSection: View {
             if store.currentPurchaseEnvironment == .sandbox {
                 Text("購入のテスト環境です。実際の請求はありません。")
             }
-            if store.busy && tips.isEmpty {
+            if purchases.checkingTips {
+                Text("前のチップの処理が終わるまでお待ちください。")
+            } else if purchases.needsRetry && store.tipsOnlyConfigured {
+                Text("再購入せずに、下の「未完了の取引を再確認」を押してください。")
+            } else if store.busy && tips.isEmpty {
                 Text("ストアの価格を確認しています。")
             } else if !available {
                 Text("現在は応援を受け付けていません。通信と購入状況をご確認ください。")
@@ -1671,7 +1688,7 @@ private struct ReleaseTipPurchaseSection: View {
             Button("ストアの価格を再取得") { Task { await store.loadReleasePurchaseProducts() } }
                 .disabled(store.busy || !available)
         }
-        .confirmationDialog("開発を応援する", isPresented: $confirming, titleVisibility: .visible) {
+        .alert("開発を応援する", isPresented: $confirming) {
             if let product = selected {
                 Button("\(product.displayPrice)の一回払いで応援する") {
                     selected = nil

@@ -1403,6 +1403,7 @@ struct FormalChannelSelection {
     }
     func releasePurchaseSalesAvailable(subscription: Bool) -> Bool {
         guard releaseNewPurchaseConfigured(subscription: subscription), signedIn,
+              subscription || !releasePurchases.tipCheckoutBlocked,
               let environment = currentPurchaseEnvironment, let rights = releaseEntitlement,
               rights.environment == environment.rawValue,
               rights.purchaseAccountToken == releasePurchaseEpoch,
@@ -1454,6 +1455,7 @@ struct FormalChannelSelection {
             ? ["ouchi.premium.monthly", "ouchi.premium.annual"].contains(product.id)
             : product.type == .consumable && ["ouchi.tip.small", "ouchi.tip.medium", "ouchi.tip.large"].contains(product.id)
         guard valid, !busy, signedIn, releaseNewPurchaseConfigured(subscription: subscription),
+              subscription || !releasePurchases.tipCheckoutBlocked,
               let environment = currentPurchaseEnvironment, let session,
               let epoch = releasePurchaseEpoch, let account = releaseBillingAccount,
               releaseEntitlement != nil, releasePurchases.persist != nil else { return }
@@ -1510,6 +1512,10 @@ struct FormalChannelSelection {
             }
             if environment == .sandbox, outcome != .cancelled {
                 message = "購入のテスト環境です。実際の請求はありません。\n" + (message ?? "")
+            }
+        } catch PurchaseManager.PurchaseError.tipCheckRequired {
+            if expected == generation, revision == accountBindingRevision {
+                message = "前のチップを確認中です。新しい購入は開始していません。未完了の取引を再確認してください。"
             }
         } catch PurchaseManager.PurchaseError.subscriptionAlreadyActive {
             if expected == generation, revision == accountBindingRevision { message = "Appleで有効な契約が見つかりました。新しく購入せず、購入の復元から確認してください。" }
@@ -1591,15 +1597,15 @@ struct FormalChannelSelection {
             if self.purchaseReadID == id { self.tipRecovery = nil }
         }
     }
-    func loadReleasePurchaseState(notifyFailure: Bool = true) async {
+    func loadReleasePurchaseState(notifyFailure: Bool = true, reconcileRefunds: Bool = false) async {
         guard !busy, signedIn, releasePurchaseRecoveryConfigured else { return }
         busy = true
         let expected = generation
         clearReleaseBilling()
         defer { if expected == generation { busy = false } }
-        await readReleasePurchases(id: purchaseReadID, notifyFailure: notifyFailure)
+        await readReleasePurchases(id: purchaseReadID, notifyFailure: notifyFailure, reconcileRefunds: reconcileRefunds)
     }
-    private func readReleasePurchases(id: UUID, notifyFailure: Bool) async {
+    private func readReleasePurchases(id: UUID, notifyFailure: Bool, reconcileRefunds: Bool = false) async {
         guard let configured = releasePurchaseEnvironment, let session else { return }
         let expected = generation, revision = accountBindingRevision
         do {
@@ -1639,7 +1645,7 @@ struct FormalChannelSelection {
                 self.releaseEntitlement = refreshed
             }
             releasePurchases.startObserving(account: epoch)
-            try await releasePurchases.observeUnfinished(account: epoch)
+            try await releasePurchases.observeUnfinished(account: epoch, reconcileRefunds: reconcileRefunds)
         } catch {
             if !Task.isCancelled, id == purchaseReadID, expected == generation, revision == accountBindingRevision {
                 releaseEntitlement = nil; releasePurchases.markRetryNeeded()

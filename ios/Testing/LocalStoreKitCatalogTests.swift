@@ -7,6 +7,10 @@ import OuchiCore
 
 private actor ReleaseBillingHTTPFixture {
     static let epoch = UUID(uuidString: "6CCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC")!
+    private let reviewOnly: Bool
+    private var loseAcknowledgement = false
+    init(reviewOnly: Bool = false) { self.reviewOnly = reviewOnly }
+    func dropAcknowledgements(_ value: Bool) { loseAcknowledgement = value }
     private var premium = false
     private var fail = false
     private var block = false
@@ -16,6 +20,7 @@ private actor ReleaseBillingHTTPFixture {
     private(set) var blocked = false
     private(set) var submissions = 0
     private(set) var submittedTransactionIDs = Set<String>()
+    private(set) var refundedTransactionIDs = Set<String>()
     private(set) var usageReads = 0
     func setPremium(_ value: Bool) { premium = value }
     func failReads() { fail = true }
@@ -27,8 +32,9 @@ private actor ReleaseBillingHTTPFixture {
         guard let url = request.url, url.scheme == "https", url.host == "ouchi-maintenance.vercel.app",
               request.value(forHTTPHeaderField: "Authorization") == "Bearer " + NativeReviewFixture.token else { throw CloudError.invalidInput }
         let body: [String: Any]
+        if reviewOnly != (url.path == "/api/billing/review-tips") { throw CloudError.invalidInput }
         switch (request.httpMethod, url.path) {
-        case ("GET", "/api/billing/entitlement"):
+        case ("GET", "/api/billing/entitlement"), ("GET", "/api/billing/review-tips"):
             if block {
                 block = false; blocked = true
                 await withCheckedContinuation { gate = $0 }
@@ -36,12 +42,13 @@ private actor ReleaseBillingHTTPFixture {
             if fail { throw URLError(.notConnectedToInternet) }
             var rights: [String: Any] = ["plan": premium ? "premium" : "free", "salesEnabled": false,
                 "environment": "Sandbox", "purchaseAccountToken": Self.epoch.uuidString]
+            if reviewOnly { rights["reviewTipsEnabled"] = true }
             if premium {
                 rights["productId"] = "ouchi.premium.monthly"
                 rights["expiresAt"] = Date().addingTimeInterval(3600).timeIntervalSince1970 * 1000
             }
             body = rights
-        case ("POST", "/api/billing/transactions"):
+        case ("POST", "/api/billing/transactions"), ("POST", "/api/billing/review-tips"):
             let input = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
             guard input.count == 1, input["signedTransaction"]?.split(separator: ".").count == 3 else { throw CloudError.invalidInput }
             // Inspect only the synthetic SDK-verified local payload to identify
@@ -52,8 +59,18 @@ private actor ReleaseBillingHTTPFixture {
             guard let bytes = Data(base64Encoded: encoded),
                   let claims = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                   let id = claims["transactionId"] as? String, !id.isEmpty else { throw CloudError.malformedResponse }
+            if reviewOnly {
+                guard let product = claims["productId"] as? String, StoreProductCatalogPolicy.tips.contains(product),
+                      let token = claims["appAccountToken"] as? String, UUID(uuidString: token) == Self.epoch else {
+                    throw CloudError.malformedResponse
+                }
+            }
+            if claims["revocationDate"] != nil { refundedTransactionIDs.insert(id) }
             submittedTransactionIDs.insert(id)
-            submissions += 1; body = ["saved": true, "environment": "Sandbox"]
+            submissions += 1
+            if loseAcknowledgement { throw URLError(.networkConnectionLost) }
+            body = reviewOnly ? ["saved": true, "environment": "Sandbox", "reviewTip": true]
+                              : ["saved": true, "environment": "Sandbox"]
         case ("GET", "/api/product-attachments"):
             guard url.query == "usage=true" else { throw CloudError.invalidInput }
             usageReads += 1
@@ -167,7 +184,7 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         return window
     }
-    @MainActor private func releaseStore(_ fixture: ReleaseBillingHTTPFixture, window: NSWindow, allowPurchases: Bool = false, tipsOnly: Bool = false, offer: SubscriptionOfferDisclosure? = nil) async throws -> NativeStore {
+    @MainActor private func releaseStore(_ fixture: ReleaseBillingHTTPFixture, window: NSWindow, allowPurchases: Bool = false, tipsOnly: Bool = false, reviewOnly: Bool = false, offer: SubscriptionOfferDisclosure? = nil) async throws -> NativeStore {
         let householdFixture = NativeReviewFixture()
         let configuration = try CloudConfiguration(url: URL(string: "https://aaaaaaaaaaaaaaaaaaaa.supabase.co")!,
                                                    publishableKey: "sb_publishable_synthetic_review_only")
@@ -175,7 +192,8 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         let session = SessionController(api: household, storage: NativeReviewSessionStorage(try NativeReviewFixture.sessionBytes()))
         let restored = try await session.restore()
         XCTAssertTrue(restored)
-        let billing = BillingAPI(environment: .sandbox, transport: { try await fixture.reply($0) })
+        let billing = reviewOnly ? BillingAPI.reviewTips(transport: { try await fixture.reply($0) })
+                                 : BillingAPI(environment: .sandbox, transport: { try await fixture.reply($0) })
         return try NativeStore(localStoreKitWindow: window, household: household, session: session, billing: billing,
                                account: NativeReviewFixture.account, allowPurchases: allowPurchases, tipsOnly: tipsOnly,
                                attachments: offer == nil ? nil : AttachmentAPI(transport: { try await fixture.reply($0) }), offer: offer)
@@ -380,6 +398,148 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         XCTAssertEqual(store.releaseEntitlement?.plan, .free)
         XCTAssertTrue(store.message?.contains("チップの保存") == true)
         XCTAssertEqual(session.allTransactions().count, 1)
+    }
+
+    @MainActor func testReviewTipsLostReplyReplaysWithoutASecondPayment() async throws {
+        let session = try await disposableSession(), window = fixtureWindow()
+        let fixture = ReleaseBillingHTTPFixture(reviewOnly: true)
+        defer { window.close() }
+        let store = try await releaseStore(fixture, window: window, allowPurchases: true, tipsOnly: true, reviewOnly: true)
+        defer { store.releasePurchases.stopObserving() }
+        await store.loadReleasePurchaseState()
+        await store.loadReleasePurchaseProducts()
+        XCTAssertEqual(store.releaseEntitlement?.reviewTipsEnabled, true)
+        XCTAssertEqual(Set(store.releasePurchases.products.map(\.id)), Set(StoreProductCatalogPolicy.tips))
+        let product = try XCTUnwrap(store.releasePurchases.products.first { $0.id == "ouchi.tip.medium" })
+        await fixture.dropAcknowledgements(true)
+        await store.purchaseReleaseProduct(product)
+        let original = try await latest(product.id, phase: "review tip") { $0.appAccountToken == ReleaseBillingHTTPFixture.epoch }
+        let pending = try await unfinishedContains(original.id)
+        XCTAssertTrue(pending)
+        XCTAssertTrue(store.releasePurchases.needsRetry)
+        XCTAssertFalse(store.releasePurchaseSalesAvailable(subscription: false))
+        XCTAssertFalse(store.busy)
+        await store.purchaseReleaseProduct(product)
+        XCTAssertEqual(session.allTransactions().count, 1)
+        await fixture.dropAcknowledgements(false)
+        await store.loadReleasePurchaseState()
+        let submissions = await fixture.submissions
+        let ids = await fixture.submittedTransactionIDs
+        XCTAssertGreaterThanOrEqual(submissions, 2)
+        XCTAssertEqual(ids, [String(original.id)])
+        XCTAssertEqual(session.allTransactions().count, 1)
+        XCTAssertFalse(store.releasePurchases.needsRetry)
+        XCTAssertTrue(store.releasePurchaseSalesAvailable(subscription: false))
+        XCTAssertFalse(store.releasePurchaseSalesAvailable(subscription: true))
+        XCTAssertEqual(store.releaseEntitlement?.plan, .free)
+        let remains = try await unfinishedContains(original.id)
+        XCTAssertFalse(remains)
+    }
+
+    @MainActor func testReviewTipRefundUsesOriginalIDAndLeavesFreePlan() async throws {
+        let session = try await disposableSession(), window = fixtureWindow()
+        defer { window.close() }
+        let fixture = ReleaseBillingHTTPFixture(reviewOnly: true)
+        let store = try await releaseStore(fixture, window: window, allowPurchases: true, tipsOnly: true, reviewOnly: true)
+        defer { store.releasePurchases.stopObserving() }
+        await store.loadReleasePurchaseState()
+        await store.loadReleasePurchaseProducts()
+        let tip = try XCTUnwrap(store.releasePurchases.products.first { $0.id == "ouchi.tip.small" })
+        await store.purchaseReleaseProduct(tip)
+        let submitted = await fixture.submittedTransactionIDs
+        XCTAssertEqual(submitted.count, 1)
+        let original = try XCTUnwrap(submitted.first)
+        let before = await fixture.refundedTransactionIDs
+        XCTAssertTrue(before.isEmpty)
+        store.releasePurchases.stopObserving() // The app was offline during the refund.
+        try session.refundTransaction(identifier: XCTUnwrap(UInt(original)))
+        // Even if the live updates stream missed the refund, rechecking
+        // must send the signed revocation, never restore or buy a new tip.
+        XCTAssertNotNil(session.allTransactions().first?.cancelDate)
+        var visible = false
+        for _ in 0..<120 {
+            for await event in StoreKit.Transaction.all {
+                if case .verified(let entry) = event, String(entry.id) == original, entry.revocationDate != nil {
+                    visible = true
+                }
+            }
+            if visible { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(visible, "StoreKit must publish the verified refund before we simulate a user recheck")
+        await fixture.dropAcknowledgements(true)
+        await store.loadReleasePurchaseState(reconcileRefunds: true)
+        XCTAssertTrue(store.releasePurchases.needsRetry)
+        XCTAssertTrue(store.releasePurchases.tipCheckoutBlocked)
+        await fixture.dropAcknowledgements(false)
+        await store.loadReleasePurchaseState(reconcileRefunds: true)
+        let afterFirstCheck = await fixture.submissions
+        XCTAssertGreaterThanOrEqual(afterFirstCheck, 3)
+        await store.loadReleasePurchaseState(reconcileRefunds: true)
+        let afterSecondCheck = await fixture.submissions
+        XCTAssertEqual(afterFirstCheck, afterSecondCheck)
+        let refunds = await fixture.refundedTransactionIDs
+        let ids = await fixture.submittedTransactionIDs
+        XCTAssertEqual(refunds, [original])
+        XCTAssertEqual(ids, [original])
+        XCTAssertEqual(store.releaseEntitlement?.plan, .free)
+        XCTAssertFalse(store.releasePurchaseSalesAvailable(subscription: true))
+        XCTAssertFalse(store.releasePurchases.needsRetry)
+        XCTAssertFalse(store.busy)
+        XCTAssertEqual(session.allTransactions().count, 1)
+    }
+
+    @MainActor func testTipRetryThatStartsDuringTheRightsReadStopsCheckout() async throws {
+        let session = try await disposableSession(), window = fixtureWindow(), fixture = ReleaseBillingHTTPFixture()
+        defer { window.close() }
+        let store = try await releaseStore(fixture, window: window, allowPurchases: true, tipsOnly: true)
+        defer { store.releasePurchases.stopObserving() }
+        await store.loadReleasePurchaseState()
+        await store.loadReleasePurchaseProducts()
+        let product = try XCTUnwrap(store.releasePurchases.products.first)
+        await fixture.blockNextRead()
+        let purchase = Task { await store.purchaseReleaseProduct(product) }
+        for _ in 0..<200 {
+            if await fixture.blocked { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let blocked = await fixture.blocked
+        store.releasePurchases.markRetryNeeded()
+        await fixture.resumeRead()
+        await purchase.value
+        XCTAssertTrue(blocked)
+        XCTAssertFalse(store.busy)
+        XCTAssertEqual(store.releaseEntitlement?.plan, .free)
+        XCTAssertFalse(store.releasePurchaseSalesAvailable(subscription: false))
+        XCTAssertTrue(session.allTransactions().isEmpty)
+        XCTAssertTrue(store.message?.contains("新しい購入は開始していません") == true)
+        let attempts = await fixture.submissions
+        XCTAssertEqual(attempts, 0)
+        await store.loadReleasePurchaseState()
+        XCTAssertTrue(store.releasePurchaseSalesAvailable(subscription: false))
+    }
+
+    @MainActor func testTipsOnlyRequiresCompletedScanEvenAfterRebinding() async throws {
+        let session = try await disposableSession(), window = fixtureWindow()
+        defer { window.close() }
+        let manager = try PurchaseManager(localStoreKitFixtureWindow: window, tipsOnly: true)
+        let account = ReleaseBillingHTTPFixture.epoch
+        manager.persist = { _ in XCTFail("unexpected submission") }
+        manager.startObserving(account: account)
+        defer { manager.stopObserving() }
+        try await manager.load()
+        let tip = try XCTUnwrap(manager.products.first)
+        for _ in 0..<2 {
+            XCTAssertTrue(manager.tipCheckoutBlocked)
+            do { _ = try await manager.purchase(tip, account: account); XCTFail("purchase before scan") }
+            catch PurchaseManager.PurchaseError.tipCheckRequired {}
+            try await manager.observeUnfinished(account: account)
+            XCTAssertFalse(manager.tipCheckoutBlocked)
+            manager.markRetryNeeded()
+            XCTAssertTrue(manager.tipCheckoutBlocked)
+            manager.startObserving(account: account)
+        }
+        XCTAssertTrue(session.allTransactions().isEmpty)
     }
 
     @MainActor func testReleasePurchaseDisabledGateNeverStartsApplePurchase() async throws {
@@ -879,6 +1039,62 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         XCTAssertEqual(session.allTransactions().filter { $0.state == .purchased }.count, 1)
         withExtendedLifetime(session) {}
     }
+    @MainActor func testLiveTipApprovalBlocksCheckoutUntilAcknowledged() async throws {
+        let session = try await disposableSession(), window = fixtureWindow()
+        defer { window.close() }
+        session.askToBuyEnabled = true
+        let manager = try PurchaseManager(localStoreKitFixtureWindow: window, tipsOnly: true)
+        let account = ReleaseBillingHTTPFixture.epoch
+        var waiting: [CheckedContinuation<Void, Never>] = []
+        var acknowledged: [String] = []
+        manager.persist = { [self] jws in
+            let id = try localTransactionID(jws)
+            await withCheckedContinuation { waiting.append($0) }
+            acknowledged.append(id)
+        }
+        manager.startObserving(account: account)
+        defer {
+            manager.stopObserving()
+            for gate in waiting { gate.resume() }
+        }
+        try await manager.observeUnfinished(account: account)
+        try await manager.load()
+        let product = try XCTUnwrap(manager.products.first { $0.id == "ouchi.tip.large" })
+        guard case .pending = try await manager.purchase(product, account: account) else {
+            return XCTFail("expected a pending tip")
+        }
+        XCTAssertTrue(waiting.isEmpty && acknowledged.isEmpty)
+        let pending = try XCTUnwrap(session.allTransactions().first { $0.pendingAskToBuyConfirmation })
+        try session.approveAskToBuyTransaction(identifier: pending.identifier)
+        let approved = try await latest(product.id, phase: "live approval") { $0.appAccountToken == account }
+        for _ in 0..<200 {
+            if !waiting.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard !waiting.isEmpty else { return XCTFail("approval did not reach the observer") }
+        XCTAssertTrue(acknowledged.isEmpty)
+        XCTAssertTrue(manager.tipCheckoutBlocked)
+        // A transaction held by the live updates iterator does not reliably
+        // appear in a second unfinished iterator. Check the actual finish site.
+        // The disconnected approval test separately proves unfinished replay.
+        XCTAssertTrue(manager.localFinishCalls.isEmpty)
+        do { _ = try await manager.purchase(product, account: account); XCTFail("second payment during delivery") }
+        catch PurchaseManager.PurchaseError.tipCheckRequired {}
+        let held = waiting; waiting.removeAll()
+        for gate in held { gate.resume() }
+        for _ in 0..<200 {
+            if !manager.checkingTips { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(acknowledged, [String(approved.id)])
+        XCTAssertEqual(manager.localFinishCalls, [approved.id])
+        XCTAssertFalse(manager.tipCheckoutBlocked)
+        XCTAssertFalse(manager.needsRetry)
+        let after = try await unfinishedContains(approved.id)
+        XCTAssertFalse(after)
+        XCTAssertEqual(session.allTransactions().count, 1)
+    }
+
     @MainActor func testActualManagerPendingPurchaseWaitsForApproval() async throws {
         let session = try await disposableSession(), window = fixtureWindow()
         defer { window.close() }
@@ -894,22 +1110,25 @@ final class LocalStoreKitCatalogTests: XCTestCase {
         guard case .pending = try await manager.purchase(product, account: account) else { XCTFail("pending outcome not preserved"); return }
         XCTAssertTrue(acknowledgements.isEmpty, "pending purchase must not be acknowledged")
         let pending = try XCTUnwrap(session.allTransactions().first { $0.pendingAskToBuyConfirmation })
+        // Simulate an approval while the app is stopped. Otherwise the live
+        // listener can finish before the unfinished-transaction assertion.
+        manager.stopObserving()
         try session.approveAskToBuyTransaction(identifier: pending.identifier)
         let approved = try await latest(product.id, phase: "approval propagation") { $0.appAccountToken == account }
-        var unfinishedIDs = Set<UInt64>()
-        for await result in StoreKit.Transaction.unfinished {
-            if case .verified(let transaction) = result, transaction.environment == .xcode { unfinishedIDs.insert(transaction.id) }
-        }
-        XCTAssertTrue(unfinishedIDs.contains(approved.id), "approval must remain unfinished before acknowledgement")
-        // Foreground/startup replay also covers a missed approval notification.
-        // Real device notification delivery is a separate acceptance requirement.
+        XCTAssertTrue(manager.localFinishCalls.isEmpty)
+        XCTAssertTrue(acknowledgements.isEmpty)
+        // Let the app, not a competing test iterator, read the unfinished
+        // transaction first. Require the same approval to be saved and finished.
+        manager.startObserving(account: account)
         try await manager.observeUnfinished(account: account)
         for _ in 0..<100 {
-            if acknowledgements.count == 1 { break }
+            if acknowledgements.count == 1 && !manager.localFinishCalls.isEmpty { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertEqual(acknowledgements.count, 1, "approved purchase must be recovered from unfinished transactions")
         let id = try XCTUnwrap(acknowledgements.first.flatMap(UInt64.init))
+        XCTAssertEqual(id, approved.id)
+        XCTAssertEqual(Set(manager.localFinishCalls), [approved.id])
         let stillUnfinished = try await unfinishedContains(id)
         XCTAssertFalse(stillUnfinished, "only acknowledged approval may finish")
         XCTAssertFalse(manager.needsRetry)
