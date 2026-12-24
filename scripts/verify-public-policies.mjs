@@ -19,13 +19,13 @@ export async function verifyPublished(policy,read=fetch,now=new Date()){
         continue;
       }
       const html=(await res.text()).replace(/<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi,' ').replace(/<!--[\s\S]*?-->/gu,'');
-      const main=html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/iu)?.[1]||'';
+      const main=html.match(/<main\b[^>]*>[\s\S]*?<\/main>/iu)?.[0]||'';
       const body=strip(main);
       const required=[policy.operator,policy.contact];
       const links=['mailto:'+policy.contact];
       if(page==='support'){
-        required.push('使い方・問い合わせ');
-        links.push('/terms','/privacy');
+        required.push('使い方・問い合わせ','登録状態を確認','退会の依頼・状況確認','保存した退会依頼の状況','未完了の取引を再確認');
+        links.push('/terms','/privacy','#registration','#withdrawal','#purchases','#contact');
       }else{
         const doc=policy[page];
         required.push(doc.title,doc.lead,...doc.sections.flat());
@@ -35,6 +35,11 @@ export async function verifyPublished(policy,read=fetch,now=new Date()){
       if(!body || /下書き|未施行|公開準備中/u.test(body) || required.some(x=>!body.includes(normalize(x))))
         issues.push(page+': public copy or contact does not match');
       const anchors=new Set(Array.from(main.matchAll(/<a\b[^>]*?\shref="([^"]+)"/giu),m=>m[1]));
+      links.push('https://reportaproblem.apple.com/');
+      if(page==='terms') links.push('https://www.apple.com/legal/internet-services/itunes/dev/stdeula/');
+      const targets=new Set(Array.from(main.matchAll(/<[a-z][^>]*?\sid="([^"]+)"/giu),m=>m[1]));
+      if([...anchors].some(href=>href.startsWith('#')&&!targets.has(href.slice(1))))
+        issues.push(page+': broken section link');
       if(links.some(href=>!anchors.has(href))) issues.push(page+': missing links');
     }catch{issues.push(page+': request failed, redirected or timed out');}
   }

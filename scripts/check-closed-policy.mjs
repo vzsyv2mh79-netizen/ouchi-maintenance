@@ -21,4 +21,5 @@ for(const ext of ['.html','.rsc']){
   }
 }
 for(const name of ['support','about']) assert.doesNotMatch(file(name+'.html'), /href="\/(terms|privacy)"/);
+assert.match(file('about.html'), /href="\/support"/);
 console.log('Unreleased terms and privacy pages both return 404. No draft sections or public links.');
