@@ -20,7 +20,7 @@ import { categories } from "@/lib/catalog";
 import { addDays, daysUntil, dueLabel, formatLong, formatShort, today } from "@/lib/date";
 import { createSeedData } from "@/lib/seed";
 import { getSupabase } from "@/lib/supabase";
-import { loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
+import { loadCloud, saveProduct, saveTask, finishTask, undoCompletion, updateProduct, updateTask, TaskChangedError, deleteRecord, importLocalData, createHome, updateHome, removeHome, restoreCloudBackup } from "@/lib/cloud-repository";
 import { CloudAccount, sharedHomeProtected } from "./cloud-account";
 import { manualTermsUrl } from "@/lib/manual-evidence";
 import { ManualLookupControls } from "./manual-lookup-controls";
@@ -164,6 +164,18 @@ export function MaintenanceApp({ showPolicies }: { showPolicies: boolean }) {
       if (generation.current === currentGeneration) {
         if (cloudUser && cause && typeof cause === 'object' && 'code' in cause && cause.code === '23503') {
           setToast("関連する記録があるため削除できません。製品の「写真・保証書」で、保存済み・家族共有・削除確認待ちのファイルを先に確認してください。"); return;
+        }
+        if (cloudUser && cause instanceof TaskChangedError) {
+          try {
+            const latest = await loadCloud();
+            if (generation.current !== currentGeneration) return;
+            setData(latest);
+            setEditTask(null);
+            setToast("編集中に内容が変わったため保存せず、最新の記録を表示しました。");
+          } catch {
+            if (generation.current === currentGeneration) setLoadError(true);
+          }
+          return;
         }
         if (cloudUser && sharedHomeProtected(cause)) {
           setToast("家族が参加中のため、この住まいは削除できません。"); return;

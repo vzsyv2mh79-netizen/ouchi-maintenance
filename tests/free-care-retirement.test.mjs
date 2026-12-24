@@ -50,6 +50,7 @@ async function seed(){
   const db=await seedHomeHandoffFullSchemaFixture({completeCatalog:true});
   await db.exec('reset role');
   await db.exec(readFileSync('supabase/candidates/free-family-care.sql','utf8'));
+  await db.exec(readFileSync('supabase/candidates/free-family-edit-cutover.sql','utf8'));
   await db.exec(`update public.maintenance_history set "completedAt"=current_date-5;
     update public.maintenance_tasks set "lastCompletedAt"=current_date-5,"nextDueAt"=current_date-1;`);
   return db;
@@ -123,6 +124,9 @@ for(const isOwner of [false,true]){
       assert.equal((await rows('select id from auth.users where id=$1',[leaving])).length,1);
       await act(leaving,session);
       await assert.rejects(complete,/Task unavailable|App account closed/);
+      const oldTask=JSON.stringify(before.tasks[0]);
+      await assert.rejects(rows('select public.edit_maintenance_task($1,$1)',[oldTask]),/Task unavailable|App account closed/);
+      await assert.rejects(rows('select maintenance_private.edit_care_task($1,$1)',[oldTask]),/Task unavailable|App account closed/);
       await assert.rejects(undo(entry.id),/Undo unavailable|App account closed/);
       await act(staying,active);
       delete entry.activity;

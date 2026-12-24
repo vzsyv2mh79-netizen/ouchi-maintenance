@@ -18,6 +18,7 @@ test('completion receipts, consent boundaries and undo on the full disposable sc
  try {
   await db.exec('reset role');
   await db.exec(readFileSync('supabase/candidates/free-family-care.sql','utf8'));
+  await db.exec(readFileSync('supabase/candidates/free-family-edit-cutover.sql','utf8'));
   await db.exec('update public.maintenance_history set "completedAt"=current_date-5');
   await db.exec("update public.maintenance_tasks set \"lastCompletedAt\"=current_date-5,\"nextDueAt\"=current_date-1");
   await db.exec('set role anon');
@@ -35,14 +36,27 @@ test('completion receipts, consent boundaries and undo on the full disposable sc
   assert.ok(!JSON.stringify(family.history).includes(recipient));
   assert.deepEqual(await q('delete from public.maintenance_history where id=$1 returning id',[entry.id]),[]);
   assert.deepEqual(await q('update public.maintenance_history set note=$1 where id=$2 returning id',['changed',entry.id]),[]);
-  assert.deepEqual(await q('update public.maintenance_tasks set "nextDueAt"=$1 where id=$2 and "lastCompletedAt"=$3 and "nextDueAt"=$4 returning id',
-   ['2030-01-01',request,before.tasks[0].lastCompletedAt,before.tasks[0].nextDueAt]),[]);
+  const edit=(original,proposed)=>q('select public.edit_maintenance_task($1,$2) id',[JSON.stringify(original),JSON.stringify(proposed)]);
+  const stale=before.tasks[0];
+  await assert.rejects(edit(stale,{...stale,nextDueAt:'2030-01-01'}),/Task changed/);
+  await assert.rejects(q('update public.maintenance_tasks set "lastCompletedAt"=$1,"nextDueAt"=$2 where id=$3',
+   [before.tasks[0].lastCompletedAt,before.tasks[0].nextDueAt,request]),{code:'42501'});
   assert.deepEqual((await read()).tasks,self.tasks);
   await assert.rejects(()=>undo(entry.id));await act(other);assert.deepEqual(await q('select * from maintenance_private.care_activity()'),[]);
   await act(recipient);await undo(entry.id);await assert.rejects(()=>undo(entry.id));
   const restored=await read();assert.deepEqual(restored.history,before.history);assert.deepEqual(restored.tasks,before.tasks);
   await finish();const changed=(await read()).history[0].id;
-  await act(owner);await q('update public.maintenance_tasks set name=$1 where id=$2',['New',request]);
+  await act(owner);
+  const current=(await read()).tasks[0], proposed={...current,name:'New'};
+  await assert.rejects(edit(current,{...current,lastCompletedAt:null}),/Task changed/);
+  await assert.rejects(edit(current,{...current,productId:home}),/Task changed/);
+  await act(other);
+  await assert.rejects(edit(current,proposed),/Task unavailable/);
+  await assert.rejects(q('select maintenance_private.edit_care_task($1,$2)',[JSON.stringify(current),JSON.stringify(proposed)]),/Task unavailable/);
+  await act(owner);
+  assert.deepEqual(await edit(current,proposed),[{id:request}]);
+  await assert.rejects(edit(current,{...current,sourceNote:'Old copy'}),/Task changed/);
+  assert.deepEqual((await read()).tasks,[proposed]);
   await act(recipient);await assert.rejects(()=>undo(changed));assert.equal((await read()).history[0].activity.canUndo,false);
   await act(owner);await q('delete from public.home_members where "homeId"=$1 and user_id=$2',[home,recipient]);
   assert.equal((await read()).history[0].activity,undefined);

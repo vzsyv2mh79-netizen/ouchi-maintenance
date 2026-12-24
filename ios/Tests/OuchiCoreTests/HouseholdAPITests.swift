@@ -136,12 +136,33 @@ final class HouseholdAPITests: XCTestCase {
             intervalDays: 7, lastCompletedAt: nil, nextDueAt: "2026-10-17", sourceKind: "ユーザー設定",
             sourceUrl: nil, sourceNote: nil, sourceFrequency: nil)
         let api = HouseholdAPI(config: try config()) { req in
-            XCTAssertEqual(req.httpMethod, "PATCH")
-            XCTAssertTrue(req.url!.query!.contains("lastCompletedAt=is.null&nextDueAt=eq.2026-10-17&intervalDays=eq.7"))
-            return (Data("[]".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            XCTAssertEqual(req.httpMethod, "POST")
+            XCTAssertEqual(req.url?.path, "/rest/v1/rpc/edit_maintenance_task")
+            XCTAssertNil(req.url?.query)
+            let payload = try JSONDecoder().decode([String: CareTask].self, from: req.httpBody!)
+            XCTAssertEqual(payload["original"]?.name, item.name)
+            XCTAssertEqual(payload["proposed"]?.name, "更新した名前")
+            let conflict = Data(#"{"code":"P0001","message":"Task changed"}"#.utf8)
+            return (conflict, HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
         }
-        do { try await api.saveTask(item, creating: false, original: item, token: "synthetic"); XCTFail() }
-        catch { XCTAssertNotNil(error as? CloudError) }
+        let proposed = CareTask(id: item.id, productId: item.productId, name: "更新した名前", kind: item.kind,
+            intervalDays: 7, lastCompletedAt: nil, nextDueAt: item.nextDueAt, sourceKind: item.sourceKind,
+            sourceUrl: nil, sourceNote: nil, sourceFrequency: nil)
+        do { try await api.saveTask(proposed, creating: false, original: item, token: "synthetic"); XCTFail() }
+        catch { XCTAssertEqual(error as? HouseholdAPI.TaskEditError, .changed) }
+        for reply in [item.id, UUID().uuidString, ""] {
+            let edited = HouseholdAPI(config: try config()) { req in
+                XCTAssertEqual(req.url?.path, "/rest/v1/rpc/edit_maintenance_task")
+                return (try JSONEncoder().encode(reply), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do {
+                try await edited.saveTask(proposed, creating: false, original: item, token: "synthetic")
+                XCTAssertEqual(reply, item.id)
+            } catch {
+                XCTAssertNotEqual(reply, item.id)
+                XCTAssertEqual(error as? CloudError, .malformedResponse)
+            }
+        }
         let day = try XCTUnwrap(CareSchedule.parse("2026-10-16"))
         XCTAssertThrowsError(try CareSnooze(task: item, choice: .tomorrow, now: day))
     }

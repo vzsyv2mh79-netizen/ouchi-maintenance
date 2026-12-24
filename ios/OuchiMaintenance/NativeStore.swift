@@ -2555,6 +2555,12 @@ struct FormalChannelSelection {
             remindersEnabled = notificationState
             busy = false
             return true
+        } catch HouseholdAPI.TaskEditError.changed {
+            if expected == generation {
+                message = "編集中にお手入れの内容が変わったため保存しませんでした。編集を閉じて、再読み込みしてからやり直してください。"
+                busy = false
+            }
+            return false
         } catch HouseholdAPI.HomeDeletionError.familyStillParticipating {
             if expected == generation {
                 message = "家族が参加中のため、この住まいは削除できません。記録は残っています。"

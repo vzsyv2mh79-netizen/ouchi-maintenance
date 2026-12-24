@@ -61,10 +61,65 @@ end;$$;
 create or replace function public.complete_maintenance(task_id uuid) returns void
 language plpgsql security invoker set search_path='' as $$
 begin
- perform 1 from public.maintenance_tasks where id=task_id for update;
+ -- The authorized helper locks and rechecks the row. An invoker-side
+ -- FOR UPDATE would require retaining direct PATCH permission.
+ perform 1 from public.maintenance_tasks where id=task_id;
  if not found then raise exception 'Task unavailable';end if;
  perform maintenance_private.record_care(task_id);
 end;$$;
+
+-- Full snapshot comparison catches changes to names and notes as well as
+-- dates. The caller cannot move a task or edit the completion itself.
+create function maintenance_private.edit_care_task(original jsonb, proposed jsonb) returns uuid
+language plpgsql security definer set search_path='' as $$
+declare
+ t public.maintenance_tasks;
+ baseline public.maintenance_tasks;
+ edited public.maintenance_tasks;
+ hid uuid;
+begin
+ if auth.uid() is null or not maintenance_private.maintenance_account_is_open()
+   or jsonb_typeof(original) is distinct from 'object'
+   or jsonb_typeof(proposed) is distinct from 'object'
+ then raise exception 'Task unavailable';end if;
+ baseline:=jsonb_populate_record(null::public.maintenance_tasks,original);
+ edited:=jsonb_populate_record(null::public.maintenance_tasks,proposed);
+ select x.* into t from public.maintenance_tasks x
+ where x.id=baseline.id and exists(
+  select 1 from public.products p where p.id=x."productId" and maintenance_private.access_home(p."homeId")
+ ) for update;
+ if not found then raise exception 'Task unavailable';end if;
+ select "homeId" into hid from public.products where id=t."productId" for share;
+ if hid is null or not maintenance_private.access_home(hid) then raise exception 'Task unavailable';end if;
+ perform 1 from public.homes where id=hid for share;
+ if not maintenance_private.owns_home(hid) then
+  perform 1 from public.home_members where "homeId"=hid and user_id=auth.uid() for share;
+  if not found then raise exception 'Task unavailable';end if;
+ end if;
+ if t is distinct from baseline or t.id is distinct from edited.id
+    or t."productId" is distinct from edited."productId"
+    or t."lastCompletedAt" is distinct from edited."lastCompletedAt"
+ then raise exception 'Task changed';end if;
+ update public.maintenance_tasks set name=edited.name,kind=edited.kind,
+   "intervalDays"=edited."intervalDays","nextDueAt"=edited."nextDueAt",
+   "sourceKind"=edited."sourceKind","sourceUrl"=edited."sourceUrl",
+   "sourceNote"=edited."sourceNote","sourceFrequency"=edited."sourceFrequency"
+ where id=t.id;
+ if not found then raise exception 'Task unavailable';end if;
+ return t.id;
+end;$$;
+
+create function public.edit_maintenance_task(original jsonb, proposed jsonb) returns uuid
+language plpgsql security invoker set search_path='' as $$
+begin
+ if not exists(select 1 from public.maintenance_tasks where id=(original->>'id')::uuid)
+ then raise exception 'Task unavailable';end if;
+ return maintenance_private.edit_care_task(original,proposed);
+end;$$;
+revoke all on function public.edit_maintenance_task(jsonb,jsonb),
+ maintenance_private.edit_care_task(jsonb,jsonb) from public,anon,service_role;
+grant execute on function public.edit_maintenance_task(jsonb,jsonb),
+ maintenance_private.edit_care_task(jsonb,jsonb) to authenticated;
 
 -- Invalidate even when another editor changes a value and then changes it back.
 create function maintenance_private.invalidate_care_action() returns trigger
