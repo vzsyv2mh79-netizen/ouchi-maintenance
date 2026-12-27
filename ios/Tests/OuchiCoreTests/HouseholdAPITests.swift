@@ -4,31 +4,16 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
-    func testManualTermsAreModelSpecificAndSeparateFromPDF() {
-        let sharp = "https://jp.sharp/support/air_purifier/doc/kirx75.pdf"
-        let panasonic = "https://panasonic.jp/content/dam/panasonic/jp/ja/pim-assets/support/manual/000/001/F-VXF45.pdf"
-        XCTAssertEqual(ManualLookup.termsURL(model: "ｋｉーｒｘ７５", manualURL: sharp + "#page=20")?.absoluteString,
-                       "https://cs.sharp.co.jp/select/download?productId=KI-RX75")
-        XCTAssertEqual(ManualLookup.termsURL(model: "f-vxf45", manualURL: panasonic)?.absoluteString,
-                       "https://panasonic.jp/airrich/products/F-VXF45/support.html")
-        XCTAssertEqual(ManualLookup.termsURL(model: "F-VXF45", manualURL: panasonic.replacingOccurrences(of: "45.", with: "45%201."))?.host, "panasonic.jp")
-        for invalid in ["", "KI-RX75&other=1", "KI-RX75?", "https://example.org", "name@example.org"] {
-            XCTAssertNil(ManualLookup.termsURL(model: invalid, manualURL: sharp))
-        }
-        for url in [sharp+"?email=private", sharp.replacingOccurrences(of: "jp.sharp", with: "example.org"),
-                    panasonic.replacingOccurrences(of: "F-VXF45", with: "F%252FVXF45")] {
-            XCTAssertNil(ManualLookup.termsURL(model: "KI-RX75", manualURL: url))
-        }
-    }
-
-    func testManualCannotApplyToUnrelatedAppliance() {
-        for (maker, alias) in [("Panasonic", "パナソニック"), ("SHARP", "ｼｬｰﾌﾟ")] {
-            let manual = ManualInspection(maker: maker, name: "空気清浄機", pageCount: 20, manualUrl: "", suggestions: [])
-            XCTAssertTrue(manual.applies(toMaker: maker.lowercased(), category: "air-purifier"))
-            XCTAssertTrue(manual.applies(toMaker: alias, category: "air-purifier"))
-            XCTAssertFalse(manual.applies(toMaker: maker, category: "washer"))
-            XCTAssertFalse(manual.applies(toMaker: "別のメーカー", category: "air-purifier"))
-            XCTAssertFalse(manual.applies(toMaker: "", category: "air-purifier"))
+    func testPriorReferencesSurviveManualLaunchExport() throws {
+        let json = #"{"homes":[{"id":"a","name":"家","kind":"home"}],"products":[{"id":"p1","homeId":"a","categoryId":"washer","maker":"メーカー","name":"洗濯機","modelNumber":"AB-789"}],"tasks":[{"id":"t1","productId":"p1","name":"掃除","kind":"掃除","intervalDays":7,"nextDueAt":"2026-10-12","sourceKind":"取扱説明書","sourceUrl":"https://example.invalid/guide","sourceNote":"保存済み","sourceFrequency":"7日ごと"}],"history":[]}"#
+        let data = try JSONDecoder().decode(Household.self, from: Data(json.utf8))
+        for copy in [try Backup.decode(Backup.encode(data)), try JSONDecoder().decode(Household.self, from: data.export())] {
+            XCTAssertEqual(copy.products.first?.modelNumber, "AB-789")
+            let task = try XCTUnwrap(copy.tasks.first)
+            XCTAssertEqual(task.sourceNote, "保存済み")
+            XCTAssertEqual(task.sourceKind, "取扱説明書")
+            XCTAssertEqual(task.sourceFrequency, "7日ごと")
+            XCTAssertEqual(task.sourceUrl, "https://example.invalid/guide")
         }
     }
 

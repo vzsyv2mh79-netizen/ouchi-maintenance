@@ -132,3 +132,18 @@ test('public help uses the actual iPhone settings labels and keeps Web erasure s
   assert.equal(new Set(ids).size,ids.length);
   for(const [,id] of support.matchAll(/href="#([^"]+)"/g)) assert.ok(ids.includes(id),id);
 });
+
+test('first iPhone release keeps label entry local and Web suggestions available',()=>{
+  const native = ['ios/OuchiCore/ProductLookup.swift','ios/OuchiCore/ManualLookup.swift',
+    'ios/OuchiMaintenance/NativeRootView.swift','ios/OuchiMaintenance/LabelScanner.swift']
+    .map(file=>readFileSync(file,'utf8')).join('\n');
+  assert.doesNotMatch(native,/api\/(?:product-lookup|manual-suggestions)|候補を探す|説明書から候補を読み取る/);
+  for (const label of ['カメラで品番を読む','お手入れ項目を追加','ProductLookup.scannedModels','hasSavedReference']) assert.ok(native.includes(label));
+  const privacy = policy.privacy.sections.find(([name])=>name==='品番検索と公式サイト').join('');
+  assert.ok(privacy.includes('iPhone版は、品番の検索や説明書の取得のために外部へ問い合わせません'));
+  assert.ok(privacy.includes('Web版でオンライン検索'));
+  assert.ok(privacy.includes('クラウドに保存すると品番も登録'));
+  for(const route of ['product-lookup','manual-suggestions']){
+    assert.match(readFileSync('app/api/'+route+'/route.ts','utf8'),/\bPOST\b/);
+  }
+});

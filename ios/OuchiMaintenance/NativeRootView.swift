@@ -345,9 +345,6 @@ private struct CareList: View {
                             }
                             WrappingCareText(text: "\(task.intervalDays)日ごと", style: .caption1)
                             WrappingCareText(text: task.sourceKind, style: .caption1, secondary: true)
-                            if let note = task.sourceNote, !note.isEmpty {
-                                WrappingCareText(text: note, style: .caption1)
-                            }
                             if store.remindersEnabled && !store.sandboxBillingConfigured && !store.showingOfflineSnapshot,
                                task.nextDueAt <= CareSchedule.day(Date()) {
                                 Menu {
@@ -634,30 +631,6 @@ private struct ProductEditor: View {
     @State private var memo = ""
     @State private var loaded = false
     @State private var deleting = false
-    @State private var searching = false
-    @State private var searchMessage: String?
-    @State private var candidates: [ProductCandidate] = []
-    @State private var candidate: ProductCandidate?
-    @State private var selected: Set<Int> = []
-    @State private var manualURL = ""
-    @State private var manualConsent = false
-    @State private var searchGeneration = UUID()
-    private var termsURL: URL? { ManualLookup.termsURL(model: model, manualURL: manualURL) }
-
-    private func clearManual() {
-        manualGeneration = UUID()
-        manualReading = false
-        manualMessage = nil
-        manualResult = nil
-        manualSelected = []
-        manualModel = ""
-    }
-    @State private var manualReading = false
-    @State private var manualResult: ManualInspection?
-    @State private var manualModel = ""
-    @State private var manualSelected: Set<Int> = []
-    @State private var manualMessage: String?
-    @State private var manualGeneration = UUID()
     var body: some View {
         Form {
             Section("製品") {
@@ -669,120 +642,19 @@ private struct ProductEditor: View {
                 TextField("品番", text: $model).textInputAutocapitalization(.characters).autocorrectionDisabled()
             }
             if initial == nil {
-                Section("品番から調べる") {
+                Section("品番の入力") {
                     Button { showingScanner = true } label: {
                         Label("カメラで品番を読む", systemImage: "text.viewfinder")
                     }
-                    .disabled(searching || manualReading || store.busy)
+                    .disabled(store.busy)
                     .sheet(isPresented: $showingScanner) {
                         LabelScanner { value in
                             model = value
-                            candidates = []; candidate = nil; selected = []
-                            searchMessage = "品番を確認し、間違いがあれば修正してください。"
                             showingScanner = false
                         }
                     }
-                    Text("手入力もできます。カメラの映像は端末内で処理し、保存・送信しません。").font(.caption)
-                    Button(searching ? "公式情報を確認中…" : "候補を探す") {
-                        let query = ProductLookup.normalize(model)
-                        let expected = UUID(); searchGeneration = expected
-                        searching = true; searchMessage = nil; candidates = []
-                        Task {
-                            defer { if searchGeneration == expected { searching = false } }
-                            do {
-                                let results = try await ProductLookup().search(query)
-                                guard searchGeneration == expected, query == ProductLookup.normalize(model) else { return }
-                                candidates = results
-                                if results.isEmpty { searchMessage = "確認済みの候補がありません。公式説明書を確認して手入力できます。" }
-                            } catch {
-                                if searchGeneration == expected { searchMessage = "公式情報を取得できませんでした。品番と通信状態を確認してください。" }
-                            }
-                        }
-                    }.disabled(searching || manualReading || store.busy || model.isEmpty)
-                    if let searchMessage { Text(searchMessage).font(.caption) }
-                    ForEach(Array(candidates.enumerated()), id: \.offset) { _, result in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("\(result.maker) \(result.modelNumber)").font(.headline)
-                            Text(result.name)
-                            if let note = result.lookupNote { Text(note).font(.caption) }
-                            if let url = ProductLookup.officialURL(result.productUrl) { Link(result.productLinkLabel ?? "公式情報を確認", destination: url) }
-                            if let conditions = ManualLookup.termsURL(model: result.modelNumber, manualURL: result.manualUrl) {
-                                Link("取扱説明書と利用条件", destination: conditions)
-                            } else if let url = ProductLookup.officialURL(result.manualUrl) {
-                                Link(result.manualLinkLabel ?? "取扱説明書", destination: url)
-                            }
-                            Button("品番の一致を確認して選ぶ") {
-                                model = result.modelNumber; name = result.name; maker = result.maker; category = result.categoryId
-                                candidate = result; selected = []; candidates = []
-                                clearManual(); manualConsent = false
-                            }
-                        }
-                    }
-                }
-                Section("公式の取扱説明書から調べる") {
-                    Text("対応するSHARP・Panasonicの公式PDFから、明記された周期だけを読み取ります。説明書の品番・対象・条件を確認してください。推測で補いません。").font(.caption)
-                    TextField("公式PDFのURL", text: $manualURL).accessibilityIdentifier("manual.pdf").keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    if let termsURL {
-                        Link("メーカーのサイトで利用条件を確認", destination: termsURL)
-                        Text("読み取り時に、品番とPDFのURLをおうちメンテのサーバーに送ります。").font(.caption)
-                        Toggle("この品番の説明書の利用条件を確認し、同意しました", isOn: $manualConsent)
-                            .accessibilityIdentifier("manual.consent")
-                    } else if !manualURL.isEmpty {
-                        Text("品番と、対応するメーカー公式PDFのURLを確認してください。").font(.caption)
-                    }
-                    Button(manualReading ? "説明書を確認中…" : "説明書から候補を読み取る") {
-                        let query = ProductLookup.normalize(model)
-                        guard termsURL != nil, manualConsent else { return }
-                        let source = manualURL
-                        let accepted = manualConsent
-                        let expected = UUID(); manualGeneration = expected
-                        manualReading = true; manualMessage = nil; manualResult = nil; manualSelected = []
-                        Task {
-                            defer { if manualGeneration == expected { manualReading = false } }
-                            do {
-                                let result = try await ManualLookup().inspect(model: query, url: source, consentConfirmed: accepted)
-                                guard manualGeneration == expected, query == ProductLookup.normalize(model), source == manualURL, manualConsent else { return }
-                                manualResult = result; manualModel = query
-                                candidate = nil; selected = []
-                                if result.suggestions.isEmpty { manualMessage = "周期を安全に読み取れる候補はありません。説明書を確認して手入力してください。" }
-                            } catch { if manualGeneration == expected { manualMessage = "説明書を読み取れませんでした。品番の一致・対応PDF・通信を確認してください。" } }
-                        }
-                    }.disabled(manualReading || searching || store.busy || !manualConsent || termsURL == nil)
-                    if let manualMessage { Text(manualMessage).font(.caption) }
-                    if let result = manualResult {
-                        Text("\(result.maker)・\(result.name)／\(result.pageCount)ページ").font(.caption)
-                        if !result.suggestions.isEmpty && !result.applies(toMaker: maker, category: category) {
-                            Text("メーカーと種類を説明書に合わせてください。")
-                            Button("メーカーを\(result.maker)、種類を空気清浄機にする") {
-                                maker = result.maker
-                                category = "air-purifier"
-                                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = result.name }
-                            }
-                        } else {
-                            ForEach(Array(result.suggestions.enumerated()), id: \.offset) { index, suggestion in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Toggle(suggestion.name, isOn: Binding(get: { manualSelected.contains(index) }, set: { if $0 { manualSelected.insert(index) } else { manualSelected.remove(index) } }))
-                                    Text(suggestion.frequency).font(.caption)
-                                    Text(suggestion.conditions).font(.caption)
-                                    if let source = suggestion.sourceUrl, let url = ProductLookup.officialURL(source) { Link("根拠ページを確認", destination: url) }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let candidate {
-                    Section("お手入れ候補（任意）") {
-                        Text("公式の周期・条件を確認して選んでください。自動では登録しません。確認日：\(candidate.verifiedAt)").font(.caption)
-                        ForEach(Array(candidate.suggestions.enumerated()), id: \.offset) { index, suggestion in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Toggle(suggestion.name, isOn: Binding(get: { selected.contains(index) }, set: { if $0 { selected.insert(index) } else { selected.remove(index) } }))
-                                Text(suggestion.frequency).font(.caption)
-                                Text(suggestion.conditions).font(.caption)
-                                if let source = suggestion.sourceUrl, let url = ProductLookup.officialURL(source) { Link("根拠を確認", destination: url) }
-                            }
-                        }
-                        if candidate.suggestions.isEmpty { Text("周期を確認済みのお手入れ候補はありません。登録後に手入力で追加できます。").font(.caption) }
-                    }
+                    Text("品番は手入力もできます。読み取った場合は、保存前にラベルと照らし合わせてください。").font(.caption)
+                    Text("製品を保存したら、登録した製品を開いてお手入れ項目を追加できます。").font(.caption)
                 }
             }
             Section("日付・メモ") {
@@ -801,24 +673,9 @@ private struct ProductEditor: View {
                     modelNumber: model.trimmingCharacters(in: .whitespacesAndNewlines), purchaseDate: purchase.isEmpty ? nil : purchase,
                     installedDate: installed.isEmpty ? nil : installed, memo: memo.isEmpty ? nil : memo)
                 Task {
-                    do {
-                        var tasks = try selected.sorted().map { index -> CareTask in
-                            guard let candidate, ProductLookup.normalize(value.modelNumber) == ProductLookup.normalize(candidate.modelNumber),
-                                  value.maker == candidate.maker, value.categoryId == candidate.categoryId,
-                                  candidate.suggestions.indices.contains(index) else { throw CloudError.invalidInput }
-                            return try candidate.suggestions[index].task(productID: value.id)
-                        }
-                        tasks += try manualSelected.sorted().map { index -> CareTask in
-                            guard manualConsent, manualModel == ProductLookup.normalize(value.modelNumber), let result = manualResult,
-                                  result.applies(toMaker: value.maker, category: value.categoryId),
-                                  ManualLookup.supportedURL(manualURL)?.absoluteString == result.manualUrl,
-                                  result.suggestions.indices.contains(index) else { throw CloudError.invalidInput }
-                            return try result.suggestions[index].task(productID: value.id)
-                        }
-                        if await store.saveProduct(value, creating: initial == nil, tasks: tasks) { dismiss() }
-                    } catch { store.message = "候補を再確認してください。" }
+                    if await store.saveProduct(value, creating: initial == nil) { dismiss() }
                 }
-            }.disabled(store.busy || searching || manualReading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || home != store.homeID)
+            }.disabled(store.busy || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || home != store.homeID)
             if initial != nil {
                 Section { Button("製品を削除", role: .destructive) { deleting = true }.disabled(store.busy || home != store.homeID) }
             }
@@ -827,27 +684,6 @@ private struct ProductEditor: View {
              if let initial { Button("製品を削除", role: .destructive) { Task { if await store.deleteProduct(initial) { dismiss() } } } }
          } message: { Text("この製品のお手入れ項目と完了履歴も削除され、共有家族の画面からも消えます。元に戻せません。必要な記録は設定から書き出してください。") }
          .interactiveDismissDisabled(store.busy)
-         .onChange(of: model) { _, value in
-             searchGeneration = UUID(); searching = false; searchMessage = nil; candidates = []
-             clearManual(); manualConsent = false
-             if let candidate, ProductLookup.normalize(value) != ProductLookup.normalize(candidate.modelNumber) { self.candidate = nil; selected = [] }
-         }
-         .onChange(of: maker) { _, value in
-             manualSelected = []
-             if let candidate, value != candidate.maker { self.candidate = nil; selected = [] }
-         }
-         .onChange(of: category) { _, value in
-             manualSelected = []
-             if let candidate, value != candidate.categoryId { self.candidate = nil; selected = [] }
-         }
-         .onChange(of: manualURL) { _, _ in clearManual(); manualConsent = false }
-         .onChange(of: manualConsent) { _, accepted in
-             if !accepted { clearManual() }
-         }
-         .onDisappear {
-             searchGeneration = UUID(); searching = false
-             manualGeneration = UUID(); manualReading = false
-         }
          .onAppear {
              guard !loaded else { return }; loaded = true
              if let initial {
@@ -903,10 +739,10 @@ private struct TaskEditor: View {
             }
             Section("情報の根拠") {
                 Text(initial?.sourceKind ?? "ユーザー設定")
-                if let frequency = initial?.sourceFrequency, !frequency.isEmpty { Text("元の頻度・条件：\(frequency)").font(.subheadline) }
-                if let note = initial?.sourceNote, !note.isEmpty { Text(note).font(.caption) }
-                if let source = initial?.sourceUrl, let url = URL(string: source), url.scheme == "https" { Link("元の情報を確認", destination: url) }
-                Text("編集した項目はユーザー設定として保存します。元の情報はリンクと注記に保持します。").font(.caption)
+                if initial?.hasSavedReference == true {
+                    Text("保存済みの出典は、設定から書き出したデータで確認できます。").font(.caption)
+                }
+                Text("項目名・種類・周期を変更すると、情報の根拠はユーザー設定になります。").font(.caption)
             }
             Button(store.busy ? "保存中…" : "保存") {
                 guard let dueDate else { return }
@@ -1034,8 +870,8 @@ private struct HelpInformation: View {
     var body: some View {
         List {
             Section("家電とお手入れを登録する") {
-                Text("「製品」から家電を追加し、品番を入力して候補を調べます。候補の品番とメーカーの根拠ページを確認して、必要なお手入れを選んでください。対応する候補がないときは、説明書を確認して手入力できます。")
-                Text("使用状況で必要なお手入れが変わる場合があります。説明書の条件を確認してください。読み取れない周期を推測で登録することはありません。")
+                Text("「製品」で製品名を入力して保存します。品番は手入力するか、カメラでラベルから読み取れます。")
+                Text("登録した製品を開き、「お手入れ項目を追加」を選びます。お手元の説明書で条件を確認して、項目名・周期・初回の予定日を入力してください。")
             }
             Section("完了を記録する") {
                 Text("お手入れが済んだら「完了」を押します。完了履歴と次回予定を確認してください。周期や次回予定は、お手入れ項目の編集で変更できます。")
@@ -1107,11 +943,9 @@ private struct PrivacyInformation: View {
             Section("家族との共有") {
                 Text("招待で参加した家族は、共有した住まいの記録を閲覧・編集・削除できます。完了の記録には表示名や管理者の表示と時刻が付く場合があります。家族に共有する記録には、見せたくない情報を入力しないでください。")
             }
-            Section("品番と説明書の検索") {
-                Text("カメラは品番の読み取りを選んだときだけ使用します。映像は端末内で処理し、保存・送信しません。")
-                Text("検索時に品番をサーバーに送ります。必要に応じてメーカー公式サイトにも送ります。")
-                Text("説明書を読み取る際は、公式PDFのURLもサーバーに送ります。")
-                Text("品番やURLに個人情報を入力しないでください。検索した品番が通信の記録に残る場合があります。")
+            Section("カメラと品番") {
+                Text("カメラの映像は端末内で処理し、保存・送信しません。")
+                Text("保存した品番は製品の記録としてクラウドに保存され、同じ住まいのメンバーに共有されます。品番欄に製造番号や個人情報を入力しないでください。")
             }
             if store.attachmentServiceConfigured {
                 Section("写真・保証書") {
