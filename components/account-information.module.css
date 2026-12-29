@@ -1,0 +1,20 @@
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1.25rem;
+  margin: .4rem 0 .75rem;
+  font-size: .9375rem;
+  line-height: 1.5;
+}
+.links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: .22em;
+  text-decoration-thickness: 1px;
+}
+.links a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }

@@ -36,27 +36,35 @@ final class ExplicitEnrollmentInteractionTests: XCTestCase {
         waitForUsableLogin(in: app)
         emailField.tap(); emailField.typeText(email)
         let loginPassword = app.secureTextFields["signin.password"]
-        loginPassword.tap(); loginPassword.typeText(password)
-        if app.buttons["signin.dismiss-keyboard"].exists { app.buttons["signin.dismiss-keyboard"].tap() }
+        loginPassword.tap(); loginPassword.typeText(password + "\n")
+        // A toolbar tap can return before the keyboard finishes covering
+        // the submit row. Wait for the real onSubmit focus transition.
+        waitForKeyboardDismissal(in: app)
         XCTAssertEqual(emailField.value as? String, email, "Synthetic email must be entered intact")
-        app.buttons["signin.submit"].tap()
+        let signIn = app.buttons["signin.submit"]
+        reach(signIn, in: app)
+        XCTAssertTrue(signIn.isEnabled)
+        signIn.tap()
+        let registrationRequired = "このログインでは記録を表示できません。設定で「クラウド登録」または退会の状況を確認してください。"
         let denied = app.alerts["おうちメンテ"]
         XCTAssertTrue(denied.waitForExistence(timeout: 30))
-        XCTAssertTrue(denied.staticTexts["このアカウントで記録を利用できません。ログイン状態を確認してください。"].exists)
+        XCTAssertTrue(denied.staticTexts[registrationRequired].exists)
         denied.buttons["閉じる"].tap()
         let settings = app.tabBars.buttons["設定"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 30)); settings.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 30))
+        let shortcut = app.buttons["home.enrollment"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Synthetic existing appliance"].exists)
+        shortcut.tap()
         let entry = app.buttons["enrollment.entry"]
-        reach(entry, in: app); entry.tap()
         let refresh = app.buttons["enrollment.refresh"]
         XCTAssertTrue(refresh.waitForExistence(timeout: 10)); refresh.tap()
         let submit = app.buttons["enrollment.submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 20))
         XCTAssertFalse(submit.isEnabled, "Consent and password must both be explicit")
         let field = app.secureTextFields["enrollment.password"]
-        field.tap(); field.typeText(password)
-        let dismiss = app.buttons["enrollment.dismiss-keyboard"]
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5)); dismiss.tap()
+        field.tap(); field.typeText(password + "\n")
+        waitForKeyboardDismissal(in: app)
         XCTAssertFalse(submit.isEnabled, "A password alone is not consent")
         let consent = app.switches["enrollment.consent"]
         reach(consent, in: app)
@@ -77,6 +85,8 @@ final class ExplicitEnrollmentInteractionTests: XCTestCase {
         waitForExpectations(timeout: 30)
         XCTAssertFalse(app.staticTexts["enrollment.confirmed"].exists)
         XCTAssertFalse(app.buttons["enrollment.submit"].exists)
+        XCTAssertFalse(app.secureTextFields["enrollment.password"].exists)
+        XCTAssertFalse(app.switches["enrollment.consent"].exists)
         // Restart after the server committed but the acknowledgement was lost.
         // Registration must be recovered by status GET, not another consent POST.
         app.terminate()
@@ -84,7 +94,7 @@ final class ExplicitEnrollmentInteractionTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 30), "Original login must survive restart")
         let restoredWarning = app.alerts["おうちメンテ"]
         if restoredWarning.waitForExistence(timeout: 5) {
-            let recordDenied = restoredWarning.staticTexts["このアカウントで記録を利用できません。ログイン状態を確認してください。"].exists
+            let recordDenied = restoredWarning.staticTexts[registrationRequired].exists
             let notificationsUnavailable = restoredWarning.staticTexts["端末の通知を確認できませんでした。ログインは続けられます。通知の設定は後で確認してください。"].exists
             XCTAssertTrue(recordDenied || notificationsUnavailable, "Unexpected restart warning must not be dismissed")
             restoredWarning.buttons["閉じる"].tap()
@@ -103,9 +113,15 @@ final class ExplicitEnrollmentInteractionTests: XCTestCase {
             XCTAssertTrue(reload.waitForExistence(timeout: 10)); reload.tap()
             let products = app.tabBars.buttons["製品"]
             XCTAssertTrue(products.waitForExistence(timeout: 10)); products.tap()
-            XCTAssertTrue(app.staticTexts["Synthetic existing appliance"].waitForExistence(timeout: 20), "Existing appliance must load through the actual data API after recovery")
+            XCTAssertTrue(app.buttons["Synthetic existing appliance"].waitForExistence(timeout: 20), "Existing appliance must load through the actual data API after recovery")
         }
         // The runner checks DB consent count and family records after this.
+    }
+
+    private func waitForKeyboardDismissal(in app: XCUIApplication) {
+        let dismissed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 10), .completed)
     }
 
     private func waitForUsableLogin(in app: XCUIApplication) {

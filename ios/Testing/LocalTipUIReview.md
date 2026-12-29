@@ -113,3 +113,36 @@ capacity/retention were visible without truncation. Each plan opened a
 confirmation with its own full price/period; Cancel returned to both plan
 choices. No final contract action or external management link was pressed.
 The stated benefits remain gated off in the shipping app until actually ready.
+
+## Free release with one-time tips
+
+Run the hosted tests serially using the disposable Xcode StoreKit catalog. The
+review-only fixture accepts only a known consumable and its synthetic account.
+It models the review endpoint after SDK verification, not Apple's server or a
+live database. Do not enter a real Apple account or enable live purchases.
+
+- `testReviewTipsLostReplyReplaysWithoutASecondPayment` checks a lost acknowledgement,
+  the checkout gate, recovery with the same transaction ID and a single purchase.
+- `testLiveTipApprovalBlocksCheckoutUntilAcknowledged` suspends the simulated
+  server after Ask to Buy approval and attempts a second purchase while saving.
+- `testTipRetryThatStartsDuringTheRightsReadStopsCheckout` and
+  `testTipsOnlyRequiresCompletedScanEvenAfterRebinding` cover a delayed failure
+  and a fresh account binding.
+- `testReviewTipRefundUsesOriginalIDAndLeavesFreePlan` disconnects the observer,
+  waits for the local signed revocation to become visible, drops the first
+  acknowledgement, and repeats the manual check. The original ID is retained.
+  Completed tips are never restored and the plan remains free.
+
+In the tips-only build, opening the sheet checks unfinished transactions.
+The explicit recheck also looks for verified revocations in StoreKit history
+that match the bound account, store and tip products. The local cache suppresses
+acknowledged repeats in the running manager. Server verification and ledger
+idempotency are still required across restarts and overlapping callbacks.
+Apple server notifications remain necessary while a device is offline.
+Ask to Buy approval can arrive later. A lack of unfinished transactions does
+not prove a pending request was declined.
+
+Before submission, check each localized price and cancellation in TestFlight,
+a delayed approval, network loss after payment, and a sandbox refund against
+the matching server ledger. Verify the app stays free and offers no subscription.
+Do not use screenshots of mock accounts or injected prices as review evidence.

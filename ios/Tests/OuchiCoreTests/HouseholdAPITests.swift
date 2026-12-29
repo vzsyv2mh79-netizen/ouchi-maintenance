@@ -4,6 +4,19 @@ import XCTest
 @MainActor private final class DeletionFlowBindingBox { var flow: AccountDeletionFlow? }
 
 final class HouseholdAPITests: XCTestCase {
+    func testPriorReferencesSurviveManualLaunchExport() throws {
+        let json = #"{"homes":[{"id":"a","name":"家","kind":"home"}],"products":[{"id":"p1","homeId":"a","categoryId":"washer","maker":"メーカー","name":"洗濯機","modelNumber":"AB-789"}],"tasks":[{"id":"t1","productId":"p1","name":"掃除","kind":"掃除","intervalDays":7,"nextDueAt":"2026-10-12","sourceKind":"取扱説明書","sourceUrl":"https://example.invalid/guide","sourceNote":"保存済み","sourceFrequency":"7日ごと"}],"history":[]}"#
+        let data = try JSONDecoder().decode(Household.self, from: Data(json.utf8))
+        for copy in [try Backup.decode(Backup.encode(data)), try JSONDecoder().decode(Household.self, from: data.export())] {
+            XCTAssertEqual(copy.products.first?.modelNumber, "AB-789")
+            let task = try XCTUnwrap(copy.tasks.first)
+            XCTAssertEqual(task.sourceNote, "保存済み")
+            XCTAssertEqual(task.sourceKind, "取扱説明書")
+            XCTAssertEqual(task.sourceFrequency, "7日ごと")
+            XCTAssertEqual(task.sourceUrl, "https://example.invalid/guide")
+        }
+    }
+
     func testProductionTipsRequireSeparateConsentAndNeverUnlockPremium() throws {
         func rights(_ tips: Bool?, plans: Bool = false, account: String = UUID().uuidString) throws -> VerifiedEntitlement {
             var payload: [String: Any] = ["plan": "free", "environment": "Production",
@@ -103,17 +116,60 @@ final class HouseholdAPITests: XCTestCase {
         catch { XCTAssertEqual(error as? CloudError, .invalidInput) }
     }
 
+    func testClosedHouseholdDoesNotBecomeAnOfflineReload() async throws {
+        let closed = #"{"code":"P0001","message":"App account closed"}"#
+        let forbidden = #"{"code":"42501","message":"App account closed"}"#
+        for (status, body, foreign, denied) in [
+            (400, closed, false, true), (403, forbidden, false, true),
+            (400, forbidden, false, false), (403, closed, false, false),
+            (400, closed, true, false), (503, closed, false, false),
+            (400, #"{"code":"P0001","message":"Task changed"}"#, false, false),
+            (400, closed + String(repeating: " ", count: 4096), false, false)
+        ] {
+            let api = HouseholdAPI(config: try config()) { req in
+                let url = foreign ? URL(string: "https://example.invalid")! : req.url!
+                return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+            do { _ = try await api.load(token: "synthetic"); XCTFail() }
+            catch {
+                if denied { XCTAssertEqual(error as? HouseholdAPI.RecordAccessError, .closedOrUnregistered) }
+                else { XCTAssertEqual(error as? CloudError, .rejected(status)) }
+            }
+        }
+    }
+
     func testStaleTaskEditsCannotResetSharedCompletion() async throws {
         let item = CareTask(id: UUID().uuidString, productId: UUID().uuidString, name: "フィルター掃除", kind: "掃除",
             intervalDays: 7, lastCompletedAt: nil, nextDueAt: "2026-10-17", sourceKind: "ユーザー設定",
             sourceUrl: nil, sourceNote: nil, sourceFrequency: nil)
         let api = HouseholdAPI(config: try config()) { req in
-            XCTAssertEqual(req.httpMethod, "PATCH")
-            XCTAssertTrue(req.url!.query!.contains("lastCompletedAt=is.null&nextDueAt=eq.2026-10-17&intervalDays=eq.7"))
-            return (Data("[]".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            XCTAssertEqual(req.httpMethod, "POST")
+            XCTAssertEqual(req.url?.path, "/rest/v1/rpc/edit_maintenance_task")
+            XCTAssertNil(req.url?.query)
+            let payload = try JSONDecoder().decode([String: CareTask].self, from: req.httpBody!)
+            XCTAssertEqual(payload["original"]?.name, item.name)
+            XCTAssertEqual(payload["proposed"]?.name, "更新した名前")
+            let conflict = Data(#"{"code":"P0001","message":"Task changed"}"#.utf8)
+            return (conflict, HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!)
         }
-        do { try await api.saveTask(item, creating: false, original: item, token: "synthetic"); XCTFail() }
-        catch { XCTAssertNotNil(error as? CloudError) }
+        let proposed = CareTask(id: item.id, productId: item.productId, name: "更新した名前", kind: item.kind,
+            intervalDays: 7, lastCompletedAt: nil, nextDueAt: item.nextDueAt, sourceKind: item.sourceKind,
+            sourceUrl: nil, sourceNote: nil, sourceFrequency: nil)
+        do { try await api.saveTask(proposed, creating: false, original: item, token: "synthetic"); XCTFail() }
+        catch { XCTAssertEqual(error as? HouseholdAPI.TaskEditError, .changed) }
+        for reply in [item.id, UUID().uuidString, ""] {
+            let edited = HouseholdAPI(config: try config()) { req in
+                XCTAssertEqual(req.url?.path, "/rest/v1/rpc/edit_maintenance_task")
+                return (try JSONEncoder().encode(reply), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            do {
+                try await edited.saveTask(proposed, creating: false, original: item, token: "synthetic")
+                XCTAssertEqual(reply, item.id)
+            } catch {
+                XCTAssertNotEqual(reply, item.id)
+                XCTAssertEqual(error as? CloudError, .malformedResponse)
+            }
+        }
         let day = try XCTUnwrap(CareSchedule.parse("2026-10-16"))
         XCTAssertThrowsError(try CareSnooze(task: item, choice: .tomorrow, now: day))
     }
@@ -411,6 +467,23 @@ final class HouseholdAPITests: XCTestCase {
         do { try await api.complete(task: "task-1", token: "synthetic-user-session"); XCTFail("must fail") }
         catch { XCTAssertEqual(error as? CloudError, .authenticationRequired) }
     }
+    func testHouseholdRefreshInvalidatesOnlyOnLossOrChangeOfExistingAccess() throws {
+        func sample(_ homes: [[String:String]]) throws -> Household {
+            let bytes = try JSONSerialization.data(withJSONObject: ["homes":homes, "products":[], "tasks":[], "history":[]])
+            return try JSONDecoder().decode(Household.self, from: bytes)
+        }
+        let owner = ["id":"a", "role":"owner", "name":"A", "kind":"home"]
+        let member = ["id":"b", "role":"member", "name":"B", "kind":"home"]
+        let previous = try sample([owner,member])
+        var renamed = owner; renamed["name"] = "Z"
+        var demoted = owner; demoted["role"] = "member"
+        XCTAssertFalse(try sample([member,renamed]).lostHomeAccess(comparedTo:previous))
+        XCTAssertFalse(try previous.lostHomeAccess(comparedTo:sample([member])))
+        XCTAssertTrue(try sample([owner]).lostHomeAccess(comparedTo:previous))
+        XCTAssertTrue(try sample([member,demoted]).lostHomeAccess(comparedTo:previous))
+        XCTAssertTrue(try sample([]).lostHomeAccess(comparedTo:previous))
+    }
+
     func testHouseholdFilterKeepsOtherHomesOutAndExportRetainsEverything() throws {
         let json = #"{"homes":[{"id":"a","name":"家","kind":"home"},{"id":"b","name":"別宅","kind":"second"}],"products":[{"id":"p1","homeId":"a","categoryId":"washer","maker":"メーカー","name":"洗濯機","modelNumber":"A"},{"id":"p2","homeId":"b","categoryId":"washer","maker":"メーカー","name":"洗濯機","modelNumber":"B"}],"tasks":[{"id":"t1","productId":"p1","name":"掃除","kind":"掃除","intervalDays":7,"nextDueAt":"2026-10-12","sourceKind":"ユーザー設定"},{"id":"t2","productId":"p2","name":"掃除","kind":"掃除","intervalDays":7,"nextDueAt":"2026-10-11","sourceKind":"ユーザー設定"}],"history":[{"id":"h1","taskId":"t1","productId":"p1","completedAt":"2026-10-10"},{"id":"h2","taskId":"t2","productId":"p2","completedAt":"2026-10-09"}]}"#
         let data = try JSONDecoder().decode(Household.self, from: Data(json.utf8))

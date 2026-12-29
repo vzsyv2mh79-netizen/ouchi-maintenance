@@ -1,0 +1,14 @@
+.page { width: min(100%, 46rem); margin: auto; padding: 1rem clamp(1rem, 4vw, 2rem) 4rem; color:var(--ink); line-height:1.85; overflow-wrap:anywhere; }
+.page a { color:inherit; text-decoration:underline; text-underline-offset:.22em; text-decoration-thickness:1px; }
+.page a:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+.links { display:flex; align-items:center; flex-wrap:wrap; column-gap:1.25rem; }
+.links a, .page nav a { display:inline-flex; align-items:center; min-height:44px; }
+.page h1 { font-size:clamp(1.55rem,5vw,2.25rem); line-height:1.4; margin:1.25rem 0 .65rem; letter-spacing:-.02em; }
+.page h2 { font-size:1.18rem; line-height:1.6; margin:0 0 .5rem; }
+.page p { margin:.6rem 0; }
+.page section { border-bottom:1px solid var(--line); padding:1.5rem 0; scroll-margin-top:1rem; }
+.page aside { margin:1rem 0; padding:.7rem 1rem; border-left:4px solid #c88118; background:var(--surface); }
+.page nav { background:var(--surface); border:1px solid var(--line); border-radius:1rem; padding:1rem 1.25rem; margin:1.5rem 0 .5rem; }
+.page ol { margin:0; padding-inline-start:1.6rem; }
+.page footer { margin-top:1.5rem; }
+@media print { .page nav, .links { display:none; } .page h2 { break-after:avoid; } }

@@ -114,7 +114,7 @@ try{
   const child=spawn(executable,[String(port)],{stdio:['ignore','pipe','pipe']});let output='';
   const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('Native HTTP test timed out'));},60000);
   child.stdout.on('data',data=>process.stdout.write(data));child.stderr.on('data',data=>{output+=data;});
-  child.once('error',error=>{clearTimeout(timer);reject(error);});child.once('exit',code=>{clearTimeout(timer);code===0?resolve():reject(Error('Native HTTP failed: '+code+' '+output));});
+  child.once('error',error=>{clearTimeout(timer);reject(error);});child.once('exit',code=>{clearTimeout(timer);if(code===0)resolve();else reject(Error('Native HTTP failed: '+code+' '+output));});
  });
  assert.equal(revision,1);assert.equal(writes,4);assert.equal(reads,3);assert.equal(billingReads,3);assert.equal(redirected,0);
  assert.equal(reportReads,5);

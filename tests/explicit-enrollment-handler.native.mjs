@@ -93,12 +93,27 @@ test('real Auth/SQL enrollment preserves original session and recovers without a
   const request=(method,pass=password)=>new Request('http://127.0.0.1/api/account/enrollment',{method,headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:method==='POST'?JSON.stringify({password:pass,confirmation:'ENROLL_OUCHI_MAINTENANCE',requestID:randomUUID()}):undefined});
   gateway=await startEnrollmentUIGateway({authOrigin:auth.origin,authPort:uiMode?54321:0,enrollmentPort:uiMode?3000:0,handleEnrollment:r=>accountEnrollmentResponse(r,config,factories),handleHousehold:uiMode&&rest?async request=>{
    const bearer=request.headers.get('authorization');
-   const status=await accountEnrollmentResponse(new Request('http://127.0.0.1/api/account/enrollment',{headers:{authorization:bearer??''}}),config,factories);
-   if(!status.ok || !(await status.json()).enrolled)return Response.json({message:'Unenrolled fixture session'},{status:403});
+   // Pass the original login straight to the real RPC. A simulated 403 here
+   // would mask a missing DB guard or a client that mishandles 400/P0001.
+   assert.match(bearer??'',/^Bearer [^ ]+$/);
    assert.equal(await request.text(),'{}');
    return rest.request('/rpc/load_household',bearer.slice(7),{});
   }:undefined});
   const handle=async r=>fetch(gateway.enrollmentURL,{method:r.method,headers:r.headers,body:r.method==='POST'?await r.text():undefined,redirect:'error'});
+  const checkRecords=async enrolled=>{
+   if(!rest)return;
+   const result=await rest.request('/rpc/load_household',token,{});
+   const body=await result.json();
+   if(enrolled){
+    assert.equal(result.status,200);
+    assert.deepEqual(body.products.map(row=>row.id),[product]);
+   }else{
+    assert.ok((result.status===400&&body.code==='P0001')||(result.status===403&&body.code==='42501'),
+     'Expected a specific household refusal, got '+result.status+' '+String(body.code));
+    assert.equal(body.message,'App account closed');
+    assert.ok(!('products' in body));
+   }
+  };
   if(uiMode){
    // Keep the event loop free so XCTest can reach actual Auth and SQL over HTTP.
    await new Promise((resolve,reject)=>{
@@ -107,7 +122,7 @@ test('real Auth/SQL enrollment preserves original session and recovers without a
     });
     child.once('error',reject);child.once('exit',(code,signal)=>code===0?resolve():reject(Error('Enrollment UI runner failed: '+(signal??code))));
    });
-   if(rest)assert.ok(gateway.evidence.householdReads>=1,'Native record reload must reach actual PostgREST');
+   if(rest)assert.ok(gateway.evidence.householdReads>=2,'Restart and explicit reload must both reach PostgREST');
    assert.equal(gateway.evidence.lostAcknowledgements,1);
    assert.equal(gateway.evidence.enrollmentPosts,1,'Read recovery must never repeat consent');
    assert.ok(gateway.evidence.enrollmentReads>=2);
@@ -121,9 +136,12 @@ test('real Auth/SQL enrollment preserves original session and recovers without a
    sessionID=survivingSessions[0].id;
    assert.equal(await accountOpen(sessionID),true,'Original UI session must be admitted after recovery');
    await verifyHousehold(true);
+   const {enrollmentReads,enrollmentPosts,lostAcknowledgements,recordDenials,householdReads}=gateway.evidence;
+   console.log('Enrollment UI verified', {enrollmentReads,enrollmentPosts,lostAcknowledgements,recordDenials,householdReads});
    return;
   }
   assert.equal((await(await handle(request('GET'))).json()).enrolled,false);
+  await checkRecords(false);
   assert.equal((await handle(request('POST','incorrect-synthetic-password'))).status,503);
   assert.equal(calls.filter(n=>n==='enroll_maintenance_app_with_consent').length,0,'Wrong password must not reach the consent writer');
   assert.equal((await admin.query('select count(*)::int n from maintenance_private.enrollment_consents where user_id=$1',[user])).rows[0].n,0,'Rejected proof must leave no consent');
@@ -142,10 +160,12 @@ test('real Auth/SQL enrollment preserves original session and recovers without a
   assert.equal((await admin.query('select count(*)::int n from maintenance_private.enrollment_consents where user_id=$1',[user])).rows[0].n,1);
   assert.deepEqual((await admin.query('select id from auth.sessions where user_id=$1',[user])).rows.map(r=>r.id),[sessionID],'Temporary reauthentication session removed; original remains');
   assert.equal((await auth.request('/user',undefined,token)).id,user);
+  await checkRecords(true);
   // An existing user on a new session needs consent, but keeps the same epoch.
   token=(await auth.request('/token?grant_type=password',{email,password})).access_token;
   const newSession=JSON.parse(Buffer.from(token.split('.')[1],'base64url')).session_id;
   assert.notEqual(newSession,sessionID);
+  await checkRecords(false);
   assert.equal(await accountOpen(newSession),false,'New session cannot inherit another login mapping');
   assert.equal(await accountOpen(sessionID),true,'Existing mapped login remains available');
   assert.equal((await(await handle(request('GET'))).json()).enrolled,false);
@@ -153,6 +173,7 @@ test('real Auth/SQL enrollment preserves original session and recovers without a
   const recovered=await(await handle(request('GET'))).json();
   assert.equal(recovered.epochID,result.epochID);assert.equal(recovered.sessionID,newSession);
   assert.equal(await accountOpen(newSession),true);
+  await checkRecords(true);
   assert.equal((await admin.query('select count(*)::int n from maintenance_private.app_epochs where user_id=$1',[user])).rows[0].n,1);
   assert.deepEqual((await admin.query('select id from auth.sessions where user_id=$1 order by id',[user])).rows.map(r=>r.id),[sessionID,newSession].sort());
   assert.equal(calls.filter(n=>n==='enroll_maintenance_app_with_consent').length,2);

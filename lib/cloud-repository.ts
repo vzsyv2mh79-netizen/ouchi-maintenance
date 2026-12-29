@@ -8,6 +8,12 @@ function client() {
   if (!value) throw new Error("クラウド保存の設定がありません。");
   return value;
 }
+export function householdAccessDenied(error: unknown) {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  if (error.code === "42501" || error.code === "PGRST301" || error.code === "PGRST303") return true;
+  return error.code === "P0001" && "message" in error && error.message === "App account closed";
+}
+
 export async function loadCloud(): Promise<AppData> {
   const { data, error } = await client().rpc("load_household");
   if (error) throw error;
@@ -34,12 +40,16 @@ export async function undoCompletion(historyId: string) {
   const { error } = await client().rpc("undo_maintenance_completion", { history_id: historyId });
   if (error) throw error;
 }
+export class TaskChangedError extends Error {}
+
 export async function updateTask(task: MaintenanceTask, original: MaintenanceTask) {
-  const change = client().from("maintenance_tasks").update(task).eq("id", original.id)
-    .eq("nextDueAt", original.nextDueAt).eq("intervalDays", original.intervalDays);
-  const guarded = original.lastCompletedAt ? change.eq("lastCompletedAt", original.lastCompletedAt) : change.is("lastCompletedAt", null);
-  const { data, error } = await guarded.select("id");
-  if (error || !data?.length) throw error ?? new Error("Task unavailable");
+  if (task.id !== original.id || task.productId !== original.productId ||
+      (task.lastCompletedAt ?? null) !== (original.lastCompletedAt ?? null)) {
+    throw new Error("Task unavailable");
+  }
+  const { data, error } = await client().rpc("edit_maintenance_task", { original, proposed: task });
+  if (error?.code === "P0001" && error.message === "Task changed") throw new TaskChangedError();
+  if (error || data !== original.id) throw error ?? new Error("Task unavailable");
 }
 export async function deleteRecord(table: "products" | "maintenance_tasks", id: string) {
   const { data, error } = await client().from(table).delete().eq("id", id).select("id");

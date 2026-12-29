@@ -23,12 +23,18 @@ public struct AccountEnrollmentAPI: Sendable {
                 isolatedDevelopment: Bool = false, loopbackPort: UInt16 = 3000,
                 transport: HouseholdAPI.Transport? = nil) {
         let reviewed = server.origin(environment: environment).flatMap { URL(string: $0 + "/api/account/enrollment") }
-        #if DEBUG
-        endpoint = isolatedDevelopment && server == .production && loopbackPort > 0
-            ? URL(string: "http://127.0.0.1:\(loopbackPort)/api/account/enrollment")! : reviewed
-        #else
-        endpoint = reviewed
-        #endif
+        // Isolated Auth must never send a token or proof to a public origin,
+        // even if a build flag is inconsistent or the local port is invalid.
+        if isolatedDevelopment {
+            #if DEBUG
+            endpoint = server == .production && loopbackPort > 0
+                ? URL(string: "http://127.0.0.1:\(loopbackPort)/api/account/enrollment") : nil
+            #else
+            endpoint = nil
+            #endif
+        } else {
+            endpoint = reviewed
+        }
         self.transport = transport ?? { request in
             let session = URLSession(configuration: .ephemeral, delegate: EnrollmentRedirectBlocker(), delegateQueue: nil)
             defer { session.invalidateAndCancel() }

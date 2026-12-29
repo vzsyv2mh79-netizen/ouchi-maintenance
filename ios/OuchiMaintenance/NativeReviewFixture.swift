@@ -64,6 +64,17 @@ actor NativeReviewFixture {
             body=try JSONSerialization.data(withJSONObject:[["user_id":"77777777-7777-4777-8777-777777777777","nickname":"家族のサンプル"]])
         case ("POST","/rest/v1/rpc/load_household"):
             householdLoads += 1
+            if householdLoads > 1, Bundle.main.bundleIdentifier == "dev.ouchi.review.storecaptures" {
+                switch ProcessInfo.processInfo.environment["OUCHI_REVIEW_LOST_ACCESS"] {
+                case "partial":
+                    data = ["homes":[["id":"66666666-6666-4666-8666-666666666666","name":"残った住まい","kind":"home","role":"owner"]],
+                            "products":[], "tasks":[], "history":[]]
+                case "closed":
+                    return (Data(#"{"code":"P0001","message":"App account closed"}"#.utf8),
+                            HTTPURLResponse(url:url,statusCode:400,httpVersion:nil,headerFields:nil)!)
+                default: break
+                }
+            }
             if simulateOfflineRetry && (2...3).contains(householdLoads) {
                 throw URLError(.notConnectedToInternet)
             }

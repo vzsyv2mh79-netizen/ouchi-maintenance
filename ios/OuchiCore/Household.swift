@@ -83,6 +83,15 @@ public struct Household: Codable, Sendable {
     public let tasks: [CareTask]
     public let history: [CareHistory]
 
+    /// A rename, reorder or a newly joined home does not revoke existing access.
+    /// Role changes invalidate owner-only controls even if the home still exists.
+    public func lostHomeAccess(comparedTo previous: Household) -> Bool {
+        let current = Set(homes.map { Access(id: $0.id, role: $0.role) })
+        return previous.homes.contains { !current.contains(Access(id: $0.id, role: $0.role)) }
+    }
+
+    private struct Access: Hashable { let id: String; let role: String? }
+
     public func products(in home: String) -> [Appliance] { products.filter { $0.homeId == home } }
     public func tasks(in home: String) -> [CareTask] {
         let ids = Set(products(in: home).map(\.id))
