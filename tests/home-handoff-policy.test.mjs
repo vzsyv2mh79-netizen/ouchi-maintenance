@@ -14,7 +14,7 @@ test('read-only fixed endpoint returns only required immutable policy fields',as
  const result=await read(signal());assert.equal(result.allowLowAALSeconds,900);assert.equal(result.timeboxSeconds,null);assert.equal(Object.isFrozen(result),true);assert.equal('smtp_pass' in result,false);assert.equal('accessToken' in result,false);
 });
 test('missing low-AAL, wrong project, stale/future or unreviewed version never starts HTTP',async()=>{
- for(const patch of [{allowLowAALSeconds:undefined},{allowLowAALSeconds:0},{projectID:'zyxwvutsrqponmlkjihg'},{checkedAt:new Date(now-60000).toISOString()},{checkedAt:new Date(now+1).toISOString()},{authVersion:'v9.0.0'}]) {
+ for(const patch of [{allowLowAALSeconds:undefined},{allowLowAALSeconds:0},{projectID:'zyxwvutsrqponmlkjihg'},{checkedAt:new Date(now-60000).toISOString()},{checkedAt:new Date(now+1).toISOString()},{authVersion:'v2.200.0'},{authVersion:'v9.0.0'}]) {
   let calls=0;const read=reader({readEffectiveLowAAL:async()=>({...evidence(),...patch}),fetcher:async()=>{calls++;return Response.json(settings);}});
   assert.equal(await read(signal()),null);assert.equal(calls,0);
  }

@@ -34,12 +34,14 @@ test('paired verifier retains MFA assurance refusal and exact current-session eq
  const user='11111111-1111-4111-8111-111111111111',session='22222222-2222-4222-8222-222222222222',epoch='33333333-3333-4333-8333-333333333333';
  for(const [factor,bearerAAL,sessionAAL,allowed] of [[false,'aal1','aal1',true],[false,'aal2','aal2',true],[true,'aal2','aal2',true],[true,'aal1','aal1',false],[true,'aal1','aal2',false],[true,'aal2','aal1',false],[false,'aal2','aal1',false]]){
   const token='e30.'+Buffer.from(JSON.stringify({sub:user,session_id:session,exp:4102444800,aal:bearerAAL,user_metadata:{aal:'aal2'}})).toString('base64url')+'.synthetic';
-  const policyReader=reader();
-  const verify=createHomeHandoffIdentityVerifier({projectID,policyReader,getUser:async supplied=>{assert.equal(supplied,token);return {data:{user:{id:user}},error:null};}});
-  const tx={signal:new AbortController().signal,query:async(sql,args)=>{assert.deepEqual(args,[session,user,null,null]);return {rows:[{verified_at:now,epoch_id:epoch,session_aal:sessionAAL,has_verified_factor:factor,session_current:true}]};}};
-  if(allowed)assert.deepEqual(await verify(token,tx),{userID:user,sessionID:session,epochID:epoch});
-  else if(factor)await assert.rejects(verify(token,tx),HomeHandoffAdditionalVerificationRequired);
-  else assert.equal(await verify(token,tx),null);
+  for(const version of ['v2.197.0','v2.200.0']){
+   const policyReader=reader({authVersionReader:source({fetcher:async()=>Response.json({name:'GoTrue',version})})});
+   const verify=createHomeHandoffIdentityVerifier({projectID,policyReader,getUser:async supplied=>{assert.equal(supplied,token);return {data:{user:{id:user}},error:null};}});
+   const tx={signal:new AbortController().signal,query:async(sql,args)=>{assert.deepEqual(args,[session,user,null,null]);return {rows:[{verified_at:now,epoch_id:epoch,session_aal:sessionAAL,has_verified_factor:factor,session_current:true}]};}};
+   if(allowed)assert.deepEqual(await verify(token,tx),{userID:user,sessionID:session,epochID:epoch});
+   else if(factor)await assert.rejects(verify(token,tx),HomeHandoffAdditionalVerificationRequired);
+   else assert.equal(await verify(token,tx),null);
+  }
  }
 });
 test('strict reader still bounds an uncooperative config fetch without issuing policy',async()=>{

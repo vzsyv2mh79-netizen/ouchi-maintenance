@@ -69,7 +69,7 @@ test('both matching credentials are required before testing policy',async()=>{
 });
 
 test('TLS, role or connection failure never discloses errors or sends a bearer token',async()=>{
-  for(const options of [{tls:false},{excess:true},{excess:null},{throwError:true},{version:'v9.999.9'}]){
+  for(const options of [{tls:false},{excess:true},{excess:null},{throwError:true},{version:'v2.200.1'},{version:'v9.999.9'}]){
     const f=fixture(options);f.tokens();
     assert.equal(await f.run('--with-policy'),false);
     assert.equal(f.closed.length,5);
@@ -79,7 +79,7 @@ test('TLS, role or connection failure never discloses errors or sends a bearer t
 });
 
 test('only the pinned read-only management endpoint receives the token',async()=>{
-  const f=fixture();f.tokens();
+  const f=fixture({version:'v2.200.0'});f.tokens();
   assert.equal(await f.run('--with-policy'),true);
   assert.ok(f.requests.every(([,o])=>o.method==='GET' && o.redirect==='error'));
   assert.deepEqual(f.requests.filter(([,o])=>o.headers.authorization).map(([url])=>url),
